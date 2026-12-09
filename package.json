@@ -5,6 +5,7 @@
     "elm-review": "^2.13.2"
   },
   "dependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
     "pdfjs-dist": "^6.0.227"
   }
 }

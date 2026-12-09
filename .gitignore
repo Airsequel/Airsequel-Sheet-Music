@@ -6,3 +6,4 @@
 .DS_Store
 *.pem
 .direnv
+/static/lilytub

@@ -5,6 +5,7 @@ module Types.File exposing
   , imageFiletypes
   , isAudio
   , isImage
+  , isLilyPond
   , isPdf
   )
 
@@ -58,3 +59,11 @@ isImage file =
 isPdf : File -> Bool
 isPdf file =
   (file.filetype |> Maybe.map String.toLower) == Just "pdf"
+
+
+{-| A LilyPond source file, which is engraved to PDF in the browser
+(see interop.js).
+-}
+isLilyPond : File -> Bool
+isLilyPond file =
+  (file.filetype |> Maybe.map String.toLower) == Just "ly"

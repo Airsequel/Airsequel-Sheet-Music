@@ -32,3 +32,11 @@ Sheet music management app powered by Airsequel, Elm Land, and Tailwind.
 ```sh
 make start
 ```
+
+LilyPond (`.ly`) files are engraved to PDF in the browser
+by the WebAssembly build of [LilyTub](https://github.com/ad-si/LilyTub).
+`make start` and `make dist` build it from the tag set in the makefile
+into `static/lilytub/`.
+This needs Rust with the `wasm32-wasip1` target
+(`rustup target add wasm32-wasip1`).
+The checkout and its build live in `~/.cache/airsequel-sheet-music/`.

@@ -136,8 +136,11 @@ viewSong theme readOnlyId song =
     sheetFiles =
       List.filter Types.File.isImage song.files
 
+    -- Documents rendered page by page in the play views
     pdfFiles =
-      List.filter Types.File.isPdf song.files
+      List.filter
+        (\file -> Types.File.isPdf file || Types.File.isLilyPond file)
+        song.files
 
     -- Files that are neither pages (images), audio, nor PDFs.
     -- They are offered as plain downloads.
@@ -248,8 +251,8 @@ viewSong theme readOnlyId song =
             in
             div
               []
-              [ -- Both image pages and PDFs (rendered page by page via
-              -- pdf.js) support the horizontal and vertical views
+              [ -- Image pages, PDFs and LilyPond files (rendered page by
+              -- page via pdf.js) support the horizontal and vertical views
               a
                   [ href
                       ("/songs/horizontal/"

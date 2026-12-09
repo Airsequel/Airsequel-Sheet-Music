@@ -142,7 +142,9 @@ viewSong theme song =
     , tdSty
         []
         [ text <|
-            if song.filetypes == Just "pdf"
+            -- PDFs and LilyPond files are a single file
+            -- with any number of pages
+            if song.filetypes == Just "pdf" || song.filetypes == Just "ly"
               then ""
               else String.fromInt song.numberOfFiles
         ]

@@ -443,13 +443,21 @@ The `<pdf-page>` custom element (see interop.js) draws the page onto a
 canvas; sizing is handled there from these attributes so it matches the
 corresponding `<img>` styling. `index` is 0-based, PDF pages are 1-based.
 -}
-viewPdfPage : Song -> ReadDirection -> Model -> String -> Int -> Int -> Html msg
-viewPdfPage song readDirection model url numOfPages index =
+viewPdfPage :
+  Song
+  -> ReadDirection
+  -> Model
+  -> PdfDoc
+  -> Int
+  -> Int
+  -> Html msg
+viewPdfPage song readDirection model doc numOfPages index =
   let
     leaf =
       node
         "pdf-page"
-        [ attribute "url" url
+        [ attribute "url" doc.url
+        , attribute "source" doc.source
         , attribute "page" (String.fromInt (index + 1))
         , attribute "count" (String.fromInt numOfPages)
         , attribute "direction" <|
@@ -477,6 +485,17 @@ viewPdfPage song readDirection model url numOfPages index =
         []
   in
   viewPageFrame song readDirection model numOfPages index leaf
+
+
+{-| A document rendered page by page with pdf.js: a PDF file, or a
+LilyPond file, which interop.js engraves to a PDF first.
+`source` is "pdf" or "ly".
+-}
+type alias PdfDoc =
+  { url : String
+  , source : String
+  , kind : String-- For messages, e.g. "PDF"
+  }
 
 
 {-| The controls of the play view: a sidebar to the left of the pages in
@@ -901,49 +920,71 @@ viewSong sharedModel readDirection model readOnlyId song =
 
     -- Hidden element that loads the PDF and reports its page count, so
     -- Elm can mount one <pdf-page> per page (see interop.js).
-    pdfDocLoader : String -> Html Msg
-    pdfDocLoader url =
+    pdfDocLoader : PdfDoc -> Html Msg
+    pdfDocLoader doc =
       node
         "pdf-doc"
-        [ attribute "url" url
+        [ attribute "url" doc.url
+        , attribute "source" doc.source
         , on "numpages" <|
             Json.Decode.map
-              (GotPdfPageCount url)
+              (GotPdfPageCount doc.url)
               (Json.Decode.at [ "detail", "numPages" ] Json.Decode.int)
         , css [ Css.property "display" "none" ]
         ]
         []
+
+    viewPdfDoc : PdfDoc -> String -> Html Msg
+    viewPdfDoc doc loadingMessage =
+      case Dict.get doc.url model.pdfPages of
+        Nothing ->
+          div
+            [ css [ h_full ] ]
+            [ pdfDocLoader doc, divCenter [ text loadingMessage ] ]
+        Just 0 ->
+          div
+            [ css [ h_full ] ]
+            [ pdfDocLoader doc
+            , divCenter [ text <| "Could not load " ++ doc.kind ]
+            ]
+        Just numPages ->
+          div
+            [ css [ h_full ] ]
+            [ pdfDocLoader doc
+            , arrangePages numPages <|
+                (List.range 0 (numPages - 1)
+                  |> List.map
+                      (viewPdfPage song readDirection model doc numPages)
+                )
+            ]
+
+    pdfDoc : String -> String -> File -> PdfDoc
+    pdfDoc source kind file =
+      { url = fileContentUrl readOnlyId file.rowid
+      , source = source
+      , kind = kind
+      }
   in
   if List.isEmpty sheetFiles
-    then case List.filter Types.File.isPdf song.files of
-      [file] ->
-        let
-          url =
-            fileContentUrl readOnlyId file.rowid
-        in
-        case Dict.get url model.pdfPages of
-          Nothing ->
-            div
-              [ css [ h_full ] ]
-              [ pdfDocLoader url, divCenter [ text "Loading PDF …" ] ]
-          Just 0 ->
-            div
-              [ css [ h_full ] ]
-              [ pdfDocLoader url, divCenter [ text "Could not load PDF" ] ]
-          Just numPages ->
-            div
-              [ css [ h_full ] ]
-              [ pdfDocLoader url
-              , arrangePages numPages <|
-                  (List.range 0 (numPages - 1)
-                    |> List.map
-                        (viewPdfPage song readDirection model url numPages)
-                  )
-              ]
-      _ :: _ ->
-        divCenter [ text "Does not support more than one PDF per song" ]
-      [] ->
-        divCenter [ text "No files" ]
+    then
+      -- A PDF is preferred over a LilyPond file,
+      -- as it needs no engraving
+      case ( List.filter Types.File.isPdf song.files
+      , List.filter Types.File.isLilyPond song.files
+      ) of
+        ( [file], _ ) ->
+          viewPdfDoc (pdfDoc "pdf" "PDF" file) "Loading PDF …"
+        ( _ :: _, _ ) ->
+          divCenter [ text "Does not support more than one PDF per song" ]
+        ( [], [file] ) ->
+          viewPdfDoc
+            (pdfDoc "ly" "LilyPond file" file)
+            "Engraving LilyPond file …"
+        ( [], _ :: _ ) ->
+          divCenter
+            [ text "Does not support more than one LilyPond file per song" ]
+        ( [], [] ) ->
+          divCenter [ text "No files" ]
     else arrangePages (List.length sheetFiles) <|
       (sheetFiles
         |> List.indexedMap (viewImage song readDirection model readOnlyId)

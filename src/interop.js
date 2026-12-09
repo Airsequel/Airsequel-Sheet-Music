@@ -1,5 +1,6 @@
 import * as pdfjsLib from "pdfjs-dist"
 import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker"
+import LilyTubWorker from "./lilytub-worker.js?worker"
 
 // Let Vite bundle the worker and hand pdf.js a ready Worker instance.
 // This works in both dev and production, unlike pointing workerSrc at a
@@ -9,13 +10,61 @@ pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker()
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)")
 
+// The LilyTub worker is only started (and its ~14 MB of WebAssembly and
+// data only downloaded) once the first LilyPond file is to be shown.
+let lilyTubWorker = null
+let lilyTubRunId = 0
+const lilyTubRuns = new Map()
+
+/** Engraves the bytes of a LilyPond file to PDF and returns the PDF's
+ * bytes. Errors and warnings of the run are logged to the console. */
+function engraveLilyPond (source) {
+  if (!lilyTubWorker) {
+    lilyTubWorker = new LilyTubWorker()
+    lilyTubWorker.onmessage = ({ data }) => {
+      const run = lilyTubRuns.get(data.id)
+      lilyTubRuns.delete(data.id)
+      if (run) run(data)
+    }
+  }
+  const id = ++lilyTubRunId
+  return new Promise((resolve, reject) => {
+    lilyTubRuns.set(id, ({ error, exitCode, pdf, log }) => {
+      if (error) {
+        reject(new Error(error))
+        return
+      }
+      if (exitCode !== 0) console.warn("LilyTub:\n" + log.join("\n"))
+      // LilyPond still writes a PDF for many erroneous scores
+      if (pdf) resolve(pdf)
+      else reject(new Error("LilyTub wrote no PDF (exit code " + exitCode + ")"))
+    })
+    lilyTubWorker.postMessage({ id, source }, [source.buffer])
+  })
+}
+
+async function loadLilyPondAsPdf (url) {
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error("Cannot load " + url + ": HTTP " + response.status)
+  }
+  const source = new Uint8Array(await response.arrayBuffer())
+  return pdfjsLib.getDocument({ data: await engraveLilyPond(source) }).promise
+}
+
 // PDFs are loaded once per URL and shared between the page-count lookup
 // and the per-page <pdf-page> elements, so the document is only fetched
-// and parsed a single time.
+// and parsed a single time. With `source` "ly", the URL points to a
+// LilyPond file, which is engraved to a PDF first.
 const pdfDocCache = new Map()
-function loadPdf (url) {
+function loadPdf (url, source) {
   if (!pdfDocCache.has(url)) {
-    pdfDocCache.set(url, pdfjsLib.getDocument({ url }).promise)
+    pdfDocCache.set(
+      url,
+      source === "ly"
+        ? loadLilyPondAsPdf(url)
+        : pdfjsLib.getDocument({ url }).promise
+    )
   }
   return pdfDocCache.get(url)
 }
@@ -25,7 +74,7 @@ function loadPdf (url) {
 if (!customElements.get("pdf-doc")) {
   customElements.define("pdf-doc", class extends HTMLElement {
     static get observedAttributes () {
-      return ["url"]
+      return ["url", "source"]
     }
 
     connectedCallback () {
@@ -42,10 +91,12 @@ if (!customElements.get("pdf-doc")) {
       this._loadedUrl = url
       let numPages = 0
       try {
-        const pdf = await loadPdf(url)
+        const pdf = await loadPdf(url, this.getAttribute("source"))
         numPages = pdf.numPages
       }
       catch (error) {
+        // A failed load must not be cached, so it can be retried
+        pdfDocCache.delete(url)
         this._loadedUrl = null
         numPages = 0
         console.error("pdf-doc: failed to load", url, error)
@@ -65,7 +116,8 @@ if (!customElements.get("pdf-page")) {
   customElements.define("pdf-page", class extends HTMLElement {
     static get observedAttributes () {
       return [
-        "url", "page", "count", "direction", "max-width", "multipage", "center"
+        "url", "source", "page", "count", "direction", "max-width",
+        "multipage", "center"
       ]
     }
 
@@ -134,7 +186,7 @@ if (!customElements.get("pdf-page")) {
       this._renderedToken = token
 
       try {
-        const pdf = await loadPdf(url)
+        const pdf = await loadPdf(url, this.getAttribute("source"))
         const page = await pdf.getPage(pageNum)
         // Render above CSS size so the page stays crisp when zoomed in, but
         // bound the resolution three ways so many pages can be mounted at

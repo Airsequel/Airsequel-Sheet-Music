@@ -86,6 +86,10 @@ if (!customElements.get("pdf-doc")) {
     }
 
     async load () {
+      // Elm sets the attributes one after another, and setting each one
+      // calls this. Wait until all are set, as otherwise a new element
+      // would start loading with its `url` before its `source` is known.
+      await Promise.resolve()
       const url = this.getAttribute("url")
       if (!url || this._loadedUrl === url) return
       this._loadedUrl = url

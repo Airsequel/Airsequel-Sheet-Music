@@ -27,6 +27,7 @@ import Tailwind.Utilities exposing (..)
 import Theme
 import Types.File exposing (File)
 import Types.ReadDirection exposing (ReadDirection(..))
+import Types.SheetSource exposing (SheetSource(..))
 import Types.Song exposing (Song)
 import Types.SongSettings exposing (ColorScheme(..), SongSettings)
 import Utils exposing (fileContentUrl, viewGraphQLErrors, viewHttpError)
@@ -85,6 +86,7 @@ type alias Model =
   , metronomeBpm : Maybe Int-- Nothing = use the tempo of the song
   , metronomeRunning : Bool
   , pdfPages : Dict.Dict String Int-- PDF content URL -> page count
+  , source : Maybe String-- Key of the chosen SheetSource
   }
 
 
@@ -124,6 +126,7 @@ defaultSettings sharedModel readDirection =
   , centerPages = True
   , showDividers = True
   , metronomeBpm = Nothing
+  , source = Nothing
   }
 
 
@@ -158,6 +161,7 @@ toSongSettings model =
   , centerPages = model.centerPages
   , showDividers = model.showDividers
   , metronomeBpm = model.metronomeBpm
+  , source = model.source
   }
 
 
@@ -193,6 +197,7 @@ init props sharedModel _ =
     , metronomeBpm = settings.metronomeBpm
     , metronomeRunning = False
     , pdfPages = Dict.empty
+    , source = settings.source
     }
   , Effect.none
   )
@@ -211,6 +216,7 @@ type Msg
   | ToggleMetronome
   | ToggleAudio Int
   | GotPdfPageCount String Int -- URL, page count
+  | SetSource String -- Key of a SheetSource
   | NavigateBack
 
 
@@ -268,6 +274,8 @@ update props msg model =
       ( { model | pdfPages = Dict.insert url numPages model.pdfPages }
       , Effect.none
       )
+    SetSource sourceKey ->
+      persist { model | source = Just sourceKey }
     NavigateBack ->
       ( model
       , Effect.back { fallbackUrl = "/songs/" ++ props.songId }
@@ -385,13 +393,19 @@ viewPageFrame song readDirection model numOfPages index leaf =
     ]
 
 
-viewImage : Song -> ReadDirection -> Model -> String -> Int -> File -> Html msg
-viewImage song readDirection model readOnlyId index file =
+viewImage :
+  Song
+  -> ReadDirection
+  -> Model
+  -> String
+  -> List File
+  -> Int
+  -> File
+  -> Html msg
+viewImage song readDirection model readOnlyId imageFiles index file =
   let
     numOfPages =
-      song.files
-        |> List.filter Types.File.isImage
-        |> List.length
+      List.length imageFiles
 
     leaf =
       img
@@ -493,9 +507,11 @@ viewControls :
   -> String
   -> Int
   -> Int
+  -> List SheetSource
+  -> Maybe SheetSource
   -> List File
   -> Html Msg
-viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm audioFiles =
+viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm sources selectedSource audioFiles =
   let
     theme =
       Theme.fromDarkMode (Shared.Model.isDark sharedModel)
@@ -678,6 +694,30 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
           [ text "−" ]
       ]
 
+    -- Switch between the sources of songs with several
+    -- (e.g. scanned pages and a LilyPond file)
+    sourceButtons =
+      if List.length sources < 2
+        then []
+        else List.map
+          (\source -> button
+              [ css
+                  [ btnCss
+                  , markSelectedFor
+                      (Just (Types.SheetSource.key source))
+                      (Maybe.map Types.SheetSource.key selectedSource)
+                  ]
+              , title ("Show " ++ Types.SheetSource.description source)
+              , onClick (SetSource (Types.SheetSource.key source))
+              ]
+              [ span
+                  [ css [ font_sans, text_xs ] ]
+                  [ text (Types.SheetSource.label source) ]
+              ]
+          )
+          sources
+        ++ placeholder
+
     -- Gap between groups of buttons
     placeholder =
       [ div
@@ -809,6 +849,7 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
     ]
     (backButton
       ++ placeholder
+      ++ sourceButtons
       ++ formattingButtons
       ++ placeholder-- ++ alignmentButtons
       -- ++ placeholder
@@ -824,9 +865,13 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
 viewSong : Shared.Model -> ReadDirection -> Model -> String -> Song -> Html Msg
 viewSong sharedModel readDirection model readOnlyId song =
   let
-    sheetFiles : List File
-    sheetFiles =
-      List.filter Types.File.isImage song.files
+    sources : List SheetSource
+    sources =
+      Types.SheetSource.fromFiles song.files
+
+    selectedSource : Maybe SheetSource
+    selectedSource =
+      Types.SheetSource.select model.source sources
 
     divImages : List (Html Msg) -> Html Msg
     divImages content =
@@ -873,6 +918,8 @@ viewSong sharedModel readDirection model readOnlyId song =
         readOnlyId
         numOfPages
         (resolveMetronomeBpm model song)
+        sources
+        selectedSource
         (List.filter Types.File.isAudio song.files)
 
     -- Arrange already-rendered pages: in the horizontal view alongside
@@ -950,30 +997,21 @@ viewSong sharedModel readDirection model readOnlyId song =
       , kind = kind
       }
   in
-  if List.isEmpty sheetFiles
-    then
-      -- A PDF is preferred over a LilyPond file,
-      -- as it needs no engraving
-      case ( List.filter Types.File.isPdf song.files
-      , List.filter Types.File.isLilyPond song.files
-      ) of
-        ( [file], _ ) ->
-          viewPdfDoc (pdfDoc "pdf" "PDF" file) "Loading PDF …"
-        ( _ :: _, _ ) ->
-          divCenter [ text "Does not support more than one PDF per song" ]
-        ( [], [file] ) ->
-          viewPdfDoc
-            (pdfDoc "ly" "LilyPond file" file)
-            "Engraving LilyPond file …"
-        ( [], _ :: _ ) ->
-          divCenter
-            [ text "Does not support more than one LilyPond file per song" ]
-        ( [], [] ) ->
-          divCenter [ text "No files" ]
-    else arrangePages (List.length sheetFiles) <|
-      (sheetFiles
-        |> List.indexedMap (viewImage song readDirection model readOnlyId)
-      )
+  case selectedSource of
+    Just (Images imageFiles) ->
+      arrangePages (List.length imageFiles) <|
+        (imageFiles
+          |> List.indexedMap
+              (viewImage song readDirection model readOnlyId imageFiles)
+        )
+    Just (Pdf file) ->
+      viewPdfDoc (pdfDoc "pdf" "PDF" file) "Loading PDF …"
+    Just (LilyPond file) ->
+      viewPdfDoc
+        (pdfDoc "ly" "LilyPond file" file)
+        "Engraving LilyPond file …"
+    Nothing ->
+      divCenter [ text "No files" ]
 
 
 viewPages : Props -> Shared.Model -> Model -> Song -> Html Msg

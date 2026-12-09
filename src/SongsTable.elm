@@ -142,8 +142,9 @@ viewSong theme song =
     , tdSty
         []
         [ text <|
-            -- PDFs and LilyPond files are a single file
-            -- with any number of pages
+            -- `filetypes` and `numberOfFiles` describe the source shown
+            -- by default (see the songs_json view): image pages, or else
+            -- PDFs and LilyPond files, whose number of pages is unknown
             if song.filetypes == Just "pdf" || song.filetypes == Just "ly"
               then ""
               else String.fromInt song.numberOfFiles

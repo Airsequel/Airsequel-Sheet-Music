@@ -143,7 +143,8 @@ viewSong theme readOnlyId song =
         song.files
 
     -- Files that are neither pages (images), audio, nor PDFs.
-    -- They are offered as plain downloads.
+    -- They are offered as plain downloads. This includes LilyPond files,
+    -- as their source can't be obtained from the engraved pages.
     otherFiles =
       List.filter
         (\file -> not (Types.File.isAudio file)

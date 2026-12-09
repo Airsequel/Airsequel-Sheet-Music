@@ -27,6 +27,10 @@ can be applied once the number of pages is known.
 
 `metronomeBpm` is `Nothing` as long as the user never adjusted it,
 so the tempo from the song's metadata can be used once it is loaded.
+
+`source` is the key of the shown sheet source (see Types.SheetSource)
+for songs with several (e.g. scanned pages and a LilyPond file).
+`Nothing` as long as the user never chose one.
 -}
 type alias SongSettings =
   { colorScheme : ColorScheme
@@ -36,6 +40,7 @@ type alias SongSettings =
   , centerPages : Bool
   , showDividers : Bool
   , metronomeBpm : Maybe Int
+  , source : Maybe String
   }
 
 
@@ -63,7 +68,7 @@ colorSchemeFromString str =
 
 decoder : Decoder SongSettings
 decoder =
-  JD.map7
+  JD.map8
     SongSettings
     (JD.field "colorScheme" JD.string |> JD.map colorSchemeFromString)
     (JD.field "showHeading" JD.bool)
@@ -74,6 +79,12 @@ decoder =
     -- Settings stored before the metronome existed lack this field
     (JD.oneOf
         [ JD.field "metronomeBpm" (JD.nullable JD.int)
+        , JD.succeed Nothing
+        ]
+    )
+    -- Settings stored before songs could have several sources lack it
+    (JD.oneOf
+        [ JD.field "source" (JD.nullable JD.string)
         , JD.succeed Nothing
         ]
     )
@@ -100,6 +111,11 @@ encode settings =
     , ( "metronomeBpm"
     , settings.metronomeBpm
         |> Maybe.map JE.int
+        |> Maybe.withDefault JE.null
+    )
+    , ( "source"
+    , settings.source
+        |> Maybe.map JE.string
         |> Maybe.withDefault JE.null
     )
     ]

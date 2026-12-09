@@ -499,13 +499,17 @@ type alias PdfDoc =
 
 {-| The controls of the play view: a sidebar to the left of the pages in
 the horizontal view, a header bar above them in the vertical view.
+
+`numOfPages` is `Nothing` while a PDF is loaded or a LilyPond file is
+engraved (or if that failed). The controls that act on the pages are
+disabled meanwhile, the others (e.g. to switch to another source) work.
 -}
 viewControls :
   Shared.Model
   -> ReadDirection
   -> Model
   -> String
-  -> Int
+  -> Maybe Int
   -> Int
   -> List SheetSource
   -> Maybe SheetSource
@@ -529,12 +533,25 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
         , bg_color theme.sidebarBtn
         , Css.hover [ bg_color theme.sidebarBtnHover ]
         , Css.active [ bg_color theme.sidebarBtnActive ]
-        , text_center -- In the sidebar the column stretches the buttons,
+        , text_center
+        , Css.disabled
+            [ cursor_not_allowed
+            , opacity_40
+            , Css.hover [ bg_color theme.sidebarBtn ]
+            , Css.active [ bg_color theme.sidebarBtn ]
+            ] -- In the sidebar the column stretches the buttons,
         -- in the header bar they need an explicit width
         , if isHeaderBar
           then Css.batch [ w_12, flex_shrink_0 ]
           else Css.batch []
         ]
+
+    -- For the buttons that act on the pages
+    noPages =
+      disabled (numOfPages == Nothing)
+
+    showPageNumbers =
+      resolveShowPageNumbers model (Maybe.withDefault 0 numOfPages)
 
     -- The selection marker sits on the outer edge of the bar
     markSelectedFor : a -> a -> Css.Style
@@ -567,35 +584,41 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
     formattingButtons =
       [ button
           [ css [ btnCss, markSelectedFor True model.showHeading ]
+          , noPages
           , onClick (SetShowHeading (not model.showHeading))
           ]
           [ text "H" ]
       , button
           [ css
               [ btnCss
-              , markSelectedFor
-                  True
-                  (resolveShowPageNumbers model numOfPages)
+              , markSelectedFor True showPageNumbers
               ]
           , title "Show page numbers"
-          , onClick
-              (SetShowPageNumbers
-                  (not (resolveShowPageNumbers model numOfPages))
-              )
+          , noPages
+          , onClick (SetShowPageNumbers (not showPageNumbers))
           ]
           [ span
               [ css [ font_sans, text_xs ] ]
-              [ text ("1/" ++ String.fromInt numOfPages) ]
+              [ text
+                  ("1/"
+                    ++ (numOfPages
+                      |> Maybe.map String.fromInt
+                      |> Maybe.withDefault "…"
+                    )
+                  )
+              ]
           ]
       , button
           [ css [ btnCss, markSelectedFor True model.centerPages ]
           , title "Center pages horizontally"
+          , noPages
           , onClick (SetCenterPages (not model.centerPages))
           ]
           [ text "↔" ]
       , button
           [ css [ btnCss, markSelectedFor True model.showDividers ]
           , title "Show divider lines between pages"
+          , noPages
           , onClick (SetShowDividers (not model.showDividers))
           ]
           [ span
@@ -683,12 +706,14 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
       [ button
           [ css [ btnCss, markSelectedFor True False ]
           , title "Increase max width of pages"
+          , noPages
           , onClick (AdjustPageMaxWidth pageMaxWidthStep)
           ]
           [ text "+" ]
       , button
           [ css [ btnCss, markSelectedFor True False ]
           , title "Decrease max width of pages"
+          , noPages
           , onClick (AdjustPageMaxWidth -pageMaxWidthStep)
           ]
           [ text "−" ]
@@ -909,7 +934,7 @@ viewSong sharedModel readDirection model readOnlyId song =
         [ css [ text_center, font_sans, pt_8 ] ]
         content
 
-    controls : Int -> Html Msg
+    controls : Maybe Int -> Html Msg
     controls numOfPages =
       viewControls
         sharedModel
@@ -924,8 +949,10 @@ viewSong sharedModel readDirection model readOnlyId song =
 
     -- Arrange already-rendered pages: in the horizontal view alongside
     -- the sidebar, in the vertical view as a stack below the header bar.
-    -- Shared by image pages and rendered PDF pages.
-    arrangePages : Int -> List (Html Msg) -> Html Msg
+    -- Shared by image pages and rendered PDF pages. Without a number
+    -- of pages (PDF still loading, or failed to load), `pages` is a
+    -- message instead.
+    arrangePages : Maybe Int -> List (Html Msg) -> Html Msg
     arrangePages numOfPages pages =
       case readDirection of
         ReadHorizontal ->
@@ -969,21 +996,28 @@ viewSong sharedModel readDirection model readOnlyId song =
     viewPdfDoc : PdfDoc -> String -> Html Msg
     viewPdfDoc doc loadingMessage =
       case Dict.get doc.url model.pdfPages of
+        -- The controls are shown right away (with the ones that act on
+        -- the pages disabled), e.g. to switch to another source while
+        -- a LilyPond file is being engraved
         Nothing ->
           div
             [ css [ h_full ] ]
-            [ pdfDocLoader doc, divCenter [ text loadingMessage ] ]
+            [ pdfDocLoader doc
+            , arrangePages Nothing [ divCenter [ text loadingMessage ] ]
+            ]
         Just 0 ->
           div
             [ css [ h_full ] ]
             [ pdfDocLoader doc
-            , divCenter [ text <| "Could not load " ++ doc.kind ]
+            , arrangePages
+                Nothing
+                [ divCenter [ text <| "Could not load " ++ doc.kind ] ]
             ]
         Just numPages ->
           div
             [ css [ h_full ] ]
             [ pdfDocLoader doc
-            , arrangePages numPages <|
+            , arrangePages (Just numPages) <|
                 (List.range 0 (numPages - 1)
                   |> List.map
                       (viewPdfPage song readDirection model doc numPages)
@@ -999,7 +1033,7 @@ viewSong sharedModel readDirection model readOnlyId song =
   in
   case selectedSource of
     Just (Images imageFiles) ->
-      arrangePages (List.length imageFiles) <|
+      arrangePages (Just (List.length imageFiles)) <|
         (imageFiles
           |> List.indexedMap
               (viewImage song readDirection model readOnlyId imageFiles)

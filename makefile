@@ -45,7 +45,9 @@ start: node_modules elm.json elm-land.json $(LILYTUB)
 
 
 .PHONY: test
-test:
+test: node_modules
+	npx elm-land generate  # elm.json includes .elm-land/src
+	npx elm-test
 	npx elm-review
 
 

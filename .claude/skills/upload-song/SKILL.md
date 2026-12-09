@@ -72,6 +72,12 @@ states the song already exists.
    `.opus`, `.wav`, `.flac`) are picked up automatically and attached to the
    song alongside the pages. You can also pass audio explicitly with `--audio`.
 
+   PDFs and LilyPond sources (`.ly`) in the directory are attached as
+   page-documents (named by `--pdf-name-template`, default `{name}`). The app
+   renders them page by page (engraving `.ly` files in the browser). A song
+   with several sources, e.g. scanned PNGs and a `.ly` transcription, gets
+   buttons in the play views to switch between them.
+
 4. **Report** the resulting song URL printed by the script.
 
 ## Attaching audio to an existing song

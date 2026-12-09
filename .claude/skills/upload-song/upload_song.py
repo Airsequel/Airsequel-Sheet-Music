@@ -43,9 +43,11 @@ PAGE_IMAGE_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff", ".avif"
 }
 
-# Page-document extensions: when page PNGs are unavailable, a single PDF (e.g. a
-# preview score) stands in for the pages and the app renders it in an iframe.
-PAGE_DOC_EXTS = {".pdf"}
+# Page-document extensions: a PDF (e.g. a preview score when page PNGs are
+# unavailable) or a LilyPond source, which the app engraves in the browser.
+# Both are rendered page by page; a song with several sources (e.g. scanned
+# PNGs and a .ly) lets the play views switch between them.
+PAGE_DOC_EXTS = {".pdf", ".ly"}
 
 
 def die(msg: str) -> "NoReturn":  # type: ignore[name-defined]
@@ -127,7 +129,7 @@ def main() -> None:
     parser.add_argument(
         "--no-dir-pdf",
         action="store_true",
-        help="Do not auto-attach PDF page-documents found in the directory "
+        help="Do not auto-attach PDF/LilyPond page-documents found in the directory "
         "(e.g. when full PNG pages already cover the song).",
     )
     parser.add_argument(
@@ -169,7 +171,7 @@ def main() -> None:
     parser.add_argument(
         "--pdf-name-template",
         default="{name}",
-        help="Template for each PDF page-document's name. Placeholders: {name} {stem}",
+        help="Template for each PDF/LilyPond page-document's name. Placeholders: {name} {stem}",
     )
     parser.add_argument("--dbid", default=DEFAULT_DBID)
     parser.add_argument("--host", default=DEFAULT_HOST)
@@ -270,7 +272,7 @@ def main() -> None:
             print(f"  {p.name}  ->  name: {n!r}")
         offset += len(pngs)
     if pdfs:
-        print(f"Found {len(pdfs)} PDF document(s):")
+        print(f"Found {len(pdfs)} PDF/LilyPond document(s):")
         for p, n in items[offset : offset + len(pdfs)]:
             print(f"  {p.name}  ->  name: {n!r}")
         offset += len(pdfs)

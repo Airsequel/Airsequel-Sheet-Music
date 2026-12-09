@@ -76,7 +76,8 @@ states the song already exists.
    page-documents (named by `--pdf-name-template`, default `{name}`). The app
    renders them page by page (engraving `.ly` files in the browser). A song
    with several sources, e.g. scanned PNGs and a `.ly` transcription, gets
-   buttons in the play views to switch between them.
+   buttons in the play views to switch between them; a `.ly` is shown by
+   default.
 
 4. **Report** the resulting song URL printed by the script.
 

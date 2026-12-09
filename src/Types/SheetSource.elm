@@ -22,8 +22,8 @@ type SheetSource
   | LilyPond File
 
 
-{-| All sources of a song in order of preference: image pages first,
-then PDFs (which need no engraving), then LilyPond files.
+{-| All sources of a song in order of preference: LilyPond files first
+(engraved cleanly at any size), then image pages, then PDFs.
 -}
 fromFiles : List File -> List SheetSource
 fromFiles files =
@@ -31,12 +31,12 @@ fromFiles files =
     images =
       List.filter Types.File.isImage files
   in
-  (if List.isEmpty images
+  List.map LilyPond (List.filter Types.File.isLilyPond files)
+  ++ (if List.isEmpty images
       then []
       else [ Images images ]
   )
   ++ List.map Pdf (List.filter Types.File.isPdf files)
-  ++ List.map LilyPond (List.filter Types.File.isLilyPond files)
 
 
 {-| Identifies a source of a song, so that the choice can be stored

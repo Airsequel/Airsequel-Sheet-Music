@@ -143,8 +143,9 @@ viewSong theme song =
         []
         [ text <|
             -- `filetypes` and `numberOfFiles` describe the source shown
-            -- by default (see the songs_json view): image pages, or else
-            -- PDFs and LilyPond files, whose number of pages is unknown
+            -- by default (see the songs_json view): LilyPond files, else
+            -- image pages, else PDFs. The number of pages of LilyPond
+            -- files and PDFs is unknown.
             if song.filetypes == Just "pdf" || song.filetypes == Just "ly"
               then ""
               else String.fromInt song.numberOfFiles

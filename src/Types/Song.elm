@@ -4,6 +4,7 @@ module Types.Song exposing
   , songDecoder
   , songsDecoder
   , songsPageDecoder
+  , tempoBpm
   )
 
 import Html exposing (..)
@@ -98,3 +99,21 @@ songsPageDecoder =
             >> Maybe.withDefault 0
           )
     )
+
+
+{-| The tempo in BPM: the first number in the free-form tempo field
+(e.g. "120" or "120-130 bpm").
+-}
+tempoBpm : Song -> Maybe Int
+tempoBpm song =
+  song.tempo
+    |> Maybe.map
+        (String.map
+            (\char ->
+                if Char.isDigit char
+                  then char
+                  else ' '
+            )
+        )
+    |> Maybe.andThen (String.words >> List.head)
+    |> Maybe.andThen String.toInt

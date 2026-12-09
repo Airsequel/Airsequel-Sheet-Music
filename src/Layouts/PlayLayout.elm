@@ -137,30 +137,15 @@ resolveShowPageNumbers model numOfPages =
 
 
 {-| Without an explicit user choice, the metronome runs at the tempo
-from the song's metadata (the first number in the free-form field,
-e.g. "120" or "120-130 bpm")
+from the song's metadata
 -}
 resolveMetronomeBpm : Model -> Song -> Int
 resolveMetronomeBpm model song =
-  let
-    firstNumber str =
-      str
-        |> String.map
-            (\char ->
-                if Char.isDigit char
-                  then char
-                  else ' '
-            )
-        |> String.words
-        |> List.head
-        |> Maybe.andThen String.toInt
-  in
   case model.metronomeBpm of
     Just bpm ->
       bpm
     Nothing ->
-      song.tempo
-        |> Maybe.andThen firstNumber
+      Types.Song.tempoBpm song
         |> Maybe.withDefault metronomeBpmFallback
 
 

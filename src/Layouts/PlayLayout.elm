@@ -77,8 +77,8 @@ sepiaColors =
 type alias Model =
   { -- alignment : Alignment, -- TODO: Is there still a need for this?
   colorScheme : ColorScheme
-  , showHeading : Bool
-  , showPageNumbers : Maybe Bool-- Nothing = hide for songs with up to 2 pages
+  , showHeading : Maybe Bool-- Nothing = see resolveShowHeading
+  , showPageNumbers : Maybe Bool-- Nothing = see resolveShowPageNumbers
   , playingAudio : Maybe Int
   , pageMaxWidth : Float-- In rem
   , centerPages : Bool
@@ -114,22 +114,14 @@ metronomeBpmStep : Int
 metronomeBpmStep = 5
 
 
-defaultSettings : Shared.Model -> ReadDirection -> SongSettings
-defaultSettings sharedModel readDirection =
+defaultSettings : Shared.Model -> SongSettings
+defaultSettings sharedModel =
   { colorScheme =
       if Shared.Model.isDark sharedModel
         then Dark
         else Light
-  , showHeading = case readDirection of
-      ReadHorizontal ->
-        False
-      ReadVertical ->
-        True
-  , showPageNumbers = case readDirection of
-      ReadHorizontal ->
-        Nothing
-      ReadVertical ->
-        Just True
+  , showHeading = Nothing
+  , showPageNumbers = Nothing
   , pageMaxWidth = pageMaxWidthDefault
   , centerPages = True
   , showDividers = True
@@ -139,13 +131,42 @@ defaultSettings sharedModel readDirection =
   }
 
 
-{-| Without an explicit user choice, page numbers are only shown
-for songs with more than 2 pages
+{-| Without an explicit user choice, the heading is only shown in the
+vertical view, and not for LilyPond files, as their engraved pages
+already include the title
 -}
-resolveShowPageNumbers : Model -> Int -> Bool
-resolveShowPageNumbers model numOfPages =
+resolveShowHeading : Model -> ReadDirection -> Maybe SheetSource -> Bool
+resolveShowHeading model readDirection source =
+  let
+    default =
+      case ( readDirection, source ) of
+        ( ReadHorizontal, _ ) ->
+          False
+        ( ReadVertical, Just (LilyPond _) ) ->
+          False
+        ( ReadVertical, _ ) ->
+          True
+  in
+  model.showHeading
+    |> Maybe.withDefault default
+
+
+{-| Without an explicit user choice, page numbers are only shown
+for songs with several pages. In the horizontal view, where 2 pages
+are usually visible at once, only for songs with more than 2.
+-}
+resolveShowPageNumbers : Model -> ReadDirection -> Int -> Bool
+resolveShowPageNumbers model readDirection numOfPages =
+  let
+    default =
+      case readDirection of
+        ReadHorizontal ->
+          numOfPages > 2
+        ReadVertical ->
+          numOfPages > 1
+  in
   model.showPageNumbers
-    |> Maybe.withDefault (numOfPages > 2)
+    |> Maybe.withDefault default
 
 
 {-| The tempo of the metronome and of played LilyPond files.
@@ -203,7 +224,7 @@ init props sharedModel _ =
       sharedModel.songSettings
         |> Dict.get (settingsKey props.readDirection props.songId)
         |> Maybe.withDefault
-            (defaultSettings sharedModel props.readDirection)
+            (defaultSettings sharedModel)
   in
   ( { -- alignment = AlignTop,
     colorScheme = settings.colorScheme
@@ -267,7 +288,7 @@ update props msg model =
     SetColorScheme colorScheme ->
       persist { model | colorScheme = colorScheme }
     SetShowHeading val ->
-      persist { model | showHeading = val }
+      persist { model | showHeading = Just val }
     SetShowPageNumbers val ->
       persist { model | showPageNumbers = Just val }
     AdjustPageMaxWidth delta ->
@@ -332,12 +353,13 @@ subscriptions _ =
 -- VIEW
 
 {-| Page chrome (page numbers, heading, dividers, color scheme) shared
-by image pages and rendered PDF pages. `leaf` is the actual page content
+by image pages and rendered PDF pages. `showHeading` is the resolved
+setting (see resolveShowHeading). `leaf` is the actual page content
 (an `<img>` for images, a `<pdf-page>` canvas for PDFs).
 -}
 viewPageFrame :
-  Song -> ReadDirection -> Model -> Int -> Int -> Html msg -> Html msg
-viewPageFrame song readDirection model numOfPages index leaf =
+  Song -> ReadDirection -> Model -> Bool -> Int -> Int -> Html msg -> Html msg
+viewPageFrame song readDirection model showHeading numOfPages index leaf =
   let
     pageNumHeight =
       Css.rem 2
@@ -346,7 +368,7 @@ viewPageFrame song readDirection model numOfPages index leaf =
       Css.rem 5
 
     showPageNumbers =
-      resolveShowPageNumbers model numOfPages
+      resolveShowPageNumbers model readDirection numOfPages
   in
   div
     [ id "viewImage"
@@ -389,11 +411,11 @@ viewPageFrame song readDirection model numOfPages index leaf =
                   ++ String.fromInt numOfPages
               ]
           ]
-    , htmlIf (model.showHeading && index == 0)
+    , htmlIf (showHeading && index == 0)
     <|
         div
           [ css [ Css.height headerHeight, text_center ] ]
-          (if model.showHeading && index == 0
+          (if showHeading && index == 0
               then [ h2
                   [ css [ font_sans, font_medium, mb_2 ] ]
                   [ text song.name ]
@@ -413,7 +435,7 @@ viewPageFrame song readDirection model numOfPages index leaf =
             --     AlignBottom ->
             --         justify_end
             ]
-            ++ (if (model.showHeading && index == 0) || showPageNumbers
+            ++ (if (showHeading && index == 0) || showPageNumbers
                 then [ Css.height <|
                     Css.calc
                       (Css.pct 100)
@@ -424,7 +446,7 @@ viewPageFrame song readDirection model numOfPages index leaf =
                               else Css.rem 0
                           )
                           Css.plus
-                          (if model.showHeading && index == 0
+                          (if showHeading && index == 0
                               then headerHeight
                               else Css.rem 0
                           )
@@ -442,12 +464,13 @@ viewImage :
   Song
   -> ReadDirection
   -> Model
+  -> Bool
   -> String
   -> List File
   -> Int
   -> File
   -> Html msg
-viewImage song readDirection model readOnlyId imageFiles index file =
+viewImage song readDirection model showHeading readOnlyId imageFiles index file =
   let
     numOfPages =
       List.length imageFiles
@@ -479,7 +502,7 @@ viewImage song readDirection model readOnlyId imageFiles index file =
         ]
         []
   in
-  viewPageFrame song readDirection model numOfPages index leaf
+  viewPageFrame song readDirection model showHeading numOfPages index leaf
 
 
 {-| One rendered page of a PDF, displayed exactly like an image page.
@@ -491,11 +514,12 @@ viewPdfPage :
   Song
   -> ReadDirection
   -> Model
+  -> Bool
   -> PdfDoc
   -> Int
   -> Int
   -> Html msg
-viewPdfPage song readDirection model doc numOfPages index =
+viewPdfPage song readDirection model showHeading doc numOfPages index =
   let
     leaf =
       node
@@ -529,7 +553,7 @@ viewPdfPage song readDirection model doc numOfPages index =
         ]
         []
   in
-  viewPageFrame song readDirection model numOfPages index leaf
+  viewPageFrame song readDirection model showHeading numOfPages index leaf
 
 
 {-| A document rendered page by page with pdf.js: a PDF file, or a
@@ -615,7 +639,13 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
       disabled (numOfPages == Nothing)
 
     showPageNumbers =
-      resolveShowPageNumbers model (Maybe.withDefault 0 numOfPages)
+      resolveShowPageNumbers
+        model
+        readDirection
+        (Maybe.withDefault 0 numOfPages)
+
+    showHeading =
+      resolveShowHeading model readDirection selectedSource
 
     -- The selection marker sits on the outer edge of the bar
     markSelectedFor : a -> a -> Css.Style
@@ -647,9 +677,9 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
 
     formattingButtons =
       [ button
-          [ css [ btnCss, markSelectedFor True model.showHeading ]
+          [ css [ btnCss, markSelectedFor True showHeading ]
           , noPages
-          , onClick (SetShowHeading (not model.showHeading))
+          , onClick (SetShowHeading (not showHeading))
           ]
           [ text "H" ]
       , button
@@ -1026,6 +1056,10 @@ viewSong sharedModel readDirection model readOnlyId song =
     selectedSource =
       Types.SheetSource.select model.source sources
 
+    showHeading : Bool
+    showHeading =
+      resolveShowHeading model readDirection selectedSource
+
     selectedDocUrl : Maybe String
     selectedDocUrl =
       case selectedSource of
@@ -1164,7 +1198,7 @@ viewSong sharedModel readDirection model readOnlyId song =
                 (Maybe.map (\_ -> doc) midiBpm)
                 (List.range 0 (numPages - 1)
                   |> List.map
-                      (viewPdfPage song readDirection model doc numPages)
+                      (viewPdfPage song readDirection model showHeading doc numPages)
                 )
             ]
 
@@ -1181,7 +1215,7 @@ viewSong sharedModel readDirection model readOnlyId song =
       arrangePages (Just (List.length imageFiles)) Nothing <|
         (imageFiles
           |> List.indexedMap
-              (viewImage song readDirection model readOnlyId imageFiles)
+              (viewImage song readDirection model showHeading readOnlyId imageFiles)
         )
     Just (Pdf file) ->
       viewPdfDoc (pdfDoc "pdf" 0 "PDF" file) "Loading PDF …"

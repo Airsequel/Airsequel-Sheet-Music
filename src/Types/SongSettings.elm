@@ -22,9 +22,9 @@ under the `songSettings` key, keyed by reading direction and song
 (e.g. "h:42" for the horizontal view of song 42), as both views
 are styled independently.
 
-`showPageNumbers` is `Nothing` as long as the user never toggled it,
-so the default (hide page numbers for songs with up to 2 pages)
-can be applied once the number of pages is known.
+`showHeading` and `showPageNumbers` are `Nothing` as long as the user
+never toggled them, as their defaults depend on the shown sheet source
+and its number of pages.
 
 `metronomeBpm` is `Nothing` as long as the user never adjusted it,
 so the tempo from the song's metadata can be used once it is loaded.
@@ -38,7 +38,7 @@ are transposed.
 -}
 type alias SongSettings =
   { colorScheme : ColorScheme
-  , showHeading : Bool
+  , showHeading : Maybe Bool
   , showPageNumbers : Maybe Bool
   , pageMaxWidth : Float
   , centerPages : Bool
@@ -76,7 +76,7 @@ decoder =
   JD.map8
     SongSettings
     (JD.field "colorScheme" JD.string |> JD.map colorSchemeFromString)
-    (JD.field "showHeading" JD.bool)
+    (JD.field "showHeading" (JD.nullable JD.bool))
     (JD.field "showPageNumbers" (JD.nullable JD.bool))
     (JD.field "pageMaxWidth" JD.float)
     (JD.field "centerPages" JD.bool)
@@ -96,16 +96,60 @@ decoder =
     |> JDP.optional "transposition" JD.int 0
 
 
+{-| Version of the stored settings. Version 1 had no `version` field.
+-}
+currentVersion : Int
+currentVersion = 2
+
+
+{-| Version 1 stored the defaults of `showHeading` and `showPageNumbers`
+like choices of the user whenever any setting was changed.
+Values that equal those defaults are therefore not taken as a choice.
+-}
+migrate : Int -> String -> SongSettings -> SongSettings
+migrate version key settings =
+  if version >= currentVersion
+    then settings
+    else
+      let
+        isVertical =
+          String.startsWith "v:" key
+
+        unlessDefault default value =
+          if value == Just default
+            then Nothing
+            else value
+      in
+      { settings
+        | showHeading = unlessDefault isVertical settings.showHeading
+        , showPageNumbers =
+            if isVertical
+              then unlessDefault True settings.showPageNumbers
+              else settings.showPageNumbers
+      }
+
+
 dictDecoder : Decoder (Dict String SongSettings)
 dictDecoder =
-  JD.dict decoder
+  JD.map2
+    Tuple.pair
+    (JD.oneOf [ JD.field "version" JD.int, JD.succeed 1 ])
+    decoder
+    |> JD.dict
+    |> JD.map
+        (Dict.map (\key ( version, settings ) -> migrate version key settings))
 
 
 encode : SongSettings -> JE.Value
 encode settings =
   JE.object
-    [ ( "colorScheme", JE.string (colorSchemeToString settings.colorScheme) )
-    , ( "showHeading", JE.bool settings.showHeading )
+    [ ( "version", JE.int currentVersion )
+    , ( "colorScheme", JE.string (colorSchemeToString settings.colorScheme) )
+    , ( "showHeading"
+    , settings.showHeading
+        |> Maybe.map JE.bool
+        |> Maybe.withDefault JE.null
+    )
     , ( "showPageNumbers"
     , settings.showPageNumbers
         |> Maybe.map JE.bool

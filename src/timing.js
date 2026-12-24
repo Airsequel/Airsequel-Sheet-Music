@@ -14,6 +14,8 @@ import { readTempoMap } from "./midi.js"
  * page WIDTH HEIGHT               the following lines are on the next page
  *   system SCORE TOP BOTTOM RIGHT the extent of a system's staves
  *   head WHEN LEFT RIGHT ORIGIN   a note head or rest in it
+ *   bar-rest WHEN X X ORIGIN      a rest for whole measures, which is centered
+ *                                 in them, so X is where they start
  *
  * Moments are in whole notes ("3/8"), and an origin is the place in the
  * source that a note or rest comes from. */
@@ -52,7 +54,8 @@ export const timingCode = (path) => String.raw`
       ((initialize performer) (timing-add! "midi"))
       (listeners
        ((note-event performer event) (hear event))
-       ((rest-event performer event) (hear event)))
+       ((rest-event performer event) (hear event))
+       ((multi-measure-rest-event performer event) (hear event)))
       ((stop-translation-timestep performer)
        (let* ((now (ly:context-current-moment context))
               (main (ly:moment-main now))
@@ -81,15 +84,22 @@ export const timingCode = (path) => String.raw`
              (hashq-set! scores root number)
              number))))
    (define (add-head! system grob x)
-     (let* ((column (ly:item-get-column grob))
+     (let* ((bar-rest? (ly:spanner? grob))
+            (item (if bar-rest? (ly:spanner-bound grob LEFT) grob))
+            (column (and (ly:item? item) (ly:item-get-column item)))
             (when (and (ly:grob? column) (ly:grob-property column 'when #f)))
             (origin (timing-origin (ly:grob-property grob 'cause #f)))
-            (extent (ly:grob-extent grob system X)))
+            (own-extent (if (ly:item? item)
+                            (ly:grob-extent item system X)
+                            empty-interval))
+            (extent (if bar-rest?
+                        (cons (cdr own-extent) (cdr own-extent))
+                        own-extent)))
        (if (and origin
                 (ly:moment? when)
                 (zero? (ly:moment-grace when))
-                (interval-sane? extent))
-           (timing-add! "head" (ly:moment-main when)
+                (interval-sane? own-extent))
+           (timing-add! (if bar-rest? "bar-rest" "head") (ly:moment-main when)
                         (+ x (car extent)) (+ x (cdr extent)) origin))))
    (define (add-system! line offset)
      (let ((system (ly:prob-property line 'system-grob #f)))
@@ -182,12 +192,13 @@ function parse (text) {
         heads: [],
       })
     }
-    else if (kind === "head") {
+    else if (kind === "head" || kind === "bar-rest") {
       systems.at(-1).heads.push({
         when: fraction(values[0]),
         left: Number(values[1]) / page.width,
         right: Number(values[2]) / page.width,
         origin: values[3],
+        isBarRest: kind === "bar-rest",
       })
     }
   }
@@ -220,22 +231,24 @@ function beatsOf ({ start, end, measures }, beatLengthAt) {
  * Played and printed notes are matched by the place in the source they come
  * from, as their moments differ when repeats are played out, and as a file
  * can have separate scores for the pages and for the sound. */
-function placesOf ({ played }, systems, usedScores) {
+function placesOf ({ played, end }, systems, usedScores) {
   const columns = new Map() // By score and moment
   const headsByOrigin = new Map()
   for (const system of systems) {
-    for (const { when, left, right, origin } of system.heads) {
+    for (const { when, left, right, origin, isBarRest } of system.heads) {
       const key = system.score + " " + when
       const column = columns.get(key)
-      if (!column) {
-        columns.set(key, { system, left, right })
+      // Notes and other rests are more precise than the start of a measure
+      if (!column || (column.isBarRest && !isBarRest)) {
+        columns.set(key, { system, left, right, isBarRest })
       }
-      else if (column.system === system) {
+      else if (column.system === system && column.isBarRest === isBarRest) {
         column.left = Math.min(column.left, left)
         column.right = Math.max(column.right, right)
       }
       if (!headsByOrigin.has(origin)) headsByOrigin.set(origin, [])
-      headsByOrigin.get(origin).push({ score: system.score, when })
+      headsByOrigin.get(origin)
+        .push({ score: system.score, when, isBarRest })
     }
   }
 
@@ -263,7 +276,7 @@ function placesOf ({ played }, systems, usedScores) {
   // How much later the music is played than printed.
   // It only changes where the music jumps, e.g. back for a repeat.
   let offset = 0
-  for (const when of whens) {
+  for (const [index, when] of whens.entries()) {
     const offsets = playedAt.get(when)
       .flatMap((origin) => headsByOrigin.get(origin) ?? [])
       .filter((head) => head.score === score)
@@ -277,8 +290,25 @@ function placesOf ({ played }, systems, usedScores) {
     const printed = playedAt.get(when)
       .flatMap((origin) => headsByOrigin.get(origin) ?? [])
       .find((head) => head.score === score && when - head.when === offset)
-    const { system, left, right } = columns.get(score + " " + printed.when)
-    places.push({ when, system, x: (left + right) / 2 })
+    const addPlace = (printedWhen) => {
+      const { system, left, right } = columns.get(score + " " + printedWhen)
+      places.push({ when: printedWhen + offset, system, x: (left + right) / 2 })
+    }
+    addPlace(printed.when)
+
+    // A rest for several measures (R1*8) is played once,
+    // but printed in each of them
+    const nextWhen = whens[index + 1] ?? end
+    const restedMeasures = playedAt.get(when)
+      .flatMap((origin) => headsByOrigin.get(origin) ?? [])
+      .filter((head) =>
+        head.score === score && head.isBarRest
+          && head.when > printed.when && head.when + offset < nextWhen
+      )
+      .map((head) => head.when)
+    for (const measure of [...new Set(restedMeasures)].sort((a, b) => a - b)) {
+      addPlace(measure)
+    }
   }
   return places
 }

@@ -12,3 +12,10 @@ html {
 body {
   height: 100%;
 }
+
+/* Prevent iOS from interpreting quick successive taps as double-tap-to-zoom.
+   Scrolling and pinch-to-zoom keep working. */
+a,
+button {
+  touch-action: manipulation;
+}

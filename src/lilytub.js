@@ -13,6 +13,7 @@ import {
   PreopenDirectory,
   WASIProcExit,
 } from "@bjorn3/browser_wasi_shim"
+import { timingCode } from "./timing.js"
 
 /** Decodes LilyTub's data bundle (as written by its playground/build.mjs):
  * a little-endian u32 giving the length of a JSON list of [path, size]
@@ -58,15 +59,14 @@ function directoryTree (files) {
   return build(root)
 }
 
-/** A LilyPond file that engraves source.ly transposed by a number of
+/** LilyPond code that transposes everything after it by a number of
  * semitones. It hooks into the processing of each score's music, so it
  * works for any file, however its music is written.
  *
  * Every number of semitones has two spellings (e.g. up 1 from C is C♯
  * or D♭), 12 steps apart on the circle of fifths. For each score, the
  * one that leaves the fewest accidentals in its key signatures is used. */
-function transposingWrapper (semitones) {
-  return `\\version "2.24.0"
+const transposingCode = (semitones) => `
 #(let* ((semitones ${semitones})
         (up-fifths (modulo (* 7 semitones) 12)))
 
@@ -99,19 +99,30 @@ function transposingWrapper (semitones) {
 
   (set! toplevel-music-functions
         (cons transpose-score toplevel-music-functions)))
-\\include "source.ly"
 `
-}
+
+const timingPath = "/work/timing.txt"
+
+/** The file that is engraved: it sets up what is wanted
+ * and then includes the actual file */
+const wrapper = (semitones) => [
+  '\\version "2.24.0"',
+  timingCode(timingPath),
+  semitones === 0 ? "" : transposingCode(semitones),
+  '\\include "source.ly"',
+  "",
+].join("\n")
 
 /** Engraves `source` (the bytes of a .ly file) to PDF, transposed by
  * `semitones` (0 = as written).
  * `module` is the compiled lilytub.wasm, `dataFiles` the unpacked data
  * bundle. Every run gets a fresh instance, as the Scheme interpreter's
  * heap is never freed during a run.
- * Returns `{ exitCode, pdf, midis, log }`, where `pdf` is the bytes of the
- * first PDF written (a score with several \book blocks writes several),
+ * Returns `{ exitCode, pdf, midis, timing, log }`, where `pdf` is the
+ * bytes of the first PDF written (a score with several \book blocks writes several),
  * or null if none was written, and `midis` the bytes of the MIDI files
- * (one per \midi block) in the order of their scores. */
+ * (one per \midi block) in the order of their scores. `timing` relates
+ * them to the pages (see `readTimelines`). */
 export async function engrave (module, dataFiles, source, semitones = 0) {
   const log = []
   const output = () => {
@@ -133,17 +144,10 @@ export async function engrave (module, dataFiles, source, semitones = 0) {
   const stderr = output()
   const work = new PreopenDirectory(
     "/work",
-    new Map(
-      semitones === 0
-        ? [["score.ly", new File(source)]]
-        : [
-          [
-            "score.ly",
-            new File(new TextEncoder().encode(transposingWrapper(semitones))),
-          ],
-          ["source.ly", new File(source)],
-        ]
-    )
+    new Map([
+      ["score.ly", new File(new TextEncoder().encode(wrapper(semitones)))],
+      ["source.ly", new File(source)],
+    ])
   )
   const data = new PreopenDirectory("/data", directoryTree(dataFiles))
   const args = [
@@ -188,5 +192,7 @@ export async function engrave (module, dataFiles, source, semitones = 0) {
     .filter(({ match }) => match)
     .sort((a, b) => Number(a.match[1] ?? 0) - Number(b.match[1] ?? 0))
     .map(({ name }) => work.dir.contents.get(name).data)
-  return { exitCode, pdf, midis, log }
+  const timingFile = work.dir.contents.get("timing.txt")
+  const timing = timingFile ? new TextDecoder().decode(timingFile.data) : ""
+  return { exitCode, pdf, midis, timing, log }
 }

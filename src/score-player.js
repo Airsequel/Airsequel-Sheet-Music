@@ -5,6 +5,7 @@
 // piece is never held in memory at once.
 // Adapted from the playground of LilyTub.
 
+import { acquireContext, releaseContext } from "./audio-context.js"
 import RumplWorker from "./rumpl-worker.js?worker"
 
 const chunkSeconds = 0.5
@@ -32,21 +33,34 @@ function getWorker () {
 }
 
 class Playback {
-  constructor (midis, from, onEnded) {
+  constructor ({ midis, timelines, factor, from, align, onEnded }) {
     this.id = ++lastId
-    this.from = from
+    this.timelines = timelines
+    this.factor = factor
+    /** Whether it goes on with the previous playback at another tempo */
+    this.continued = from !== undefined
+    this.from = from ?? { index: 0, seconds: 0 }
+    this.align = align
+    /** Context time of the first sound, once it is known */
+    this.startTime = null
     this.onEnded = onEnded
     this.worker = getWorker()
     this.output = context.createGain()
     this.output.connect(context.destination)
     this.sources = new Set()
-    this.chunks = [] // { start, position } of the scheduled chunks
+    this.chunks = [] // { start, end, position } of the scheduled chunks
     this.chunkFrames = Math.round(context.sampleRate * chunkSeconds)
     this.requested = 0 // Number of chunks
     this.endTime = 0 // Context time at which the next chunk starts
     this.done = false
     this.worker.postMessage(
-      { type: "start", id: this.id, midis, sampleRate: context.sampleRate, from }
+      {
+        type: "start",
+        id: this.id,
+        midis,
+        sampleRate: context.sampleRate,
+        from: this.from,
+      }
     )
     this.request()
   }
@@ -87,12 +101,19 @@ class Playback {
     source.connect(this.output)
     // At the start, or after the worker fell behind, which leaves a gap,
     // the chunk starts as soon as possible, on a whole frame
-    const start = this.endTime > currentTime
-      ? this.endTime
-      : Math.ceil((currentTime + startDelaySeconds) * sampleRate) / sampleRate
+    let start = this.endTime
+    if (start <= currentTime) {
+      start = currentTime + startDelaySeconds
+      if (this.startTime === null && !this.continued) {
+        const [firstBeat = 0] = this.beatsFrom(position)
+        start = this.align(start, firstBeat - position.seconds)
+      }
+      start = Math.ceil(start * sampleRate) / sampleRate
+    }
+    this.startTime ??= start
     source.start(start)
     this.endTime = start + left.length / sampleRate
-    this.chunks.push({ start, position })
+    this.chunks.push({ start, end: this.endTime, position })
     this.sources.add(source)
     source.onended = () => {
       this.sources.delete(source)
@@ -100,6 +121,36 @@ class Playback {
       this.request()
       this.finishIfDone()
     }
+  }
+
+  /** The times of the beats from a position (see rumpl-worker.js) on,
+   * in seconds in its MIDI file. They go on after the end of the music. */
+  * beatsFrom ({ index, seconds }) {
+    const beats = this.timelines[index]?.beats ?? []
+    for (const beat of beats) {
+      if (beat / this.factor >= seconds) yield beat / this.factor
+    }
+    if (beats.length < 2) return
+    const last = beats.at(-1)
+    const length = last - beats.at(-2)
+    for (let beat = last + length; ; beat += length) {
+      if (beat / this.factor >= seconds) yield beat / this.factor
+    }
+  }
+
+  /** The context times of the beats from `from` until before `to`,
+   * as far as they are scheduled yet */
+  beatsBetween (from, to) {
+    const times = []
+    for (const { start, end, position } of this.chunks) {
+      if (end <= from || start >= to) continue
+      for (const beat of this.beatsFrom(position)) {
+        const time = start + (beat - position.seconds)
+        if (time >= Math.min(end, to)) break
+        if (time >= from) times.push(time)
+      }
+    }
+    return times
   }
 
   /** The position (see rumpl-worker.js) of the sound heard now */
@@ -137,21 +188,27 @@ class Playback {
     setTimeout(() => {
       for (const source of this.sources) source.stop()
       this.output.disconnect()
-      if (!current) context.suspend()
+      releaseContext()
     }, 150)
   }
 }
 
-/** Plays MIDI files (Uint8Arrays) one after another, instead of whatever
- * is played, from the position `from` (see rumpl-worker.js).
+/** What is played, or null */
+export const currentPlayback = () => current
+
+/** Plays MIDI files one after another, instead of whatever is played.
  * Returns the playback, which can be stopped with `stop()`.
- * `onEnded` is called at the end or if playing failed, but not after
- * `stop()`. */
-export function playMidis (midis, from, onEnded) {
+ *
+ * `midis`: the files as Uint8Arrays
+ * `timelines`: see `readTimelines` in timing.js
+ * `factor`: how much faster the files are than the timelines
+ * `from`: the position (see rumpl-worker.js) to go on from, if any
+ * `align`: called with the earliest time to start and the seconds from
+ *   there to the first beat, returns the time to start
+ * `onEnded`: called at the end or if playing failed, but not after `stop()` */
+export function playMidis (options) {
   current?.stop()
-  context ??= new AudioContext()
-  // Permitted by autoplay policies, as playing is the result of a click
-  context.resume()
-  current = new Playback(midis, from, onEnded)
+  context = acquireContext()
+  current = new Playback(options)
   return current
 }

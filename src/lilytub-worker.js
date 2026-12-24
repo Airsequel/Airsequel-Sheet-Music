@@ -6,7 +6,8 @@
 //
 // Message from the page: { id, source, semitones }
 //   (source: Uint8Array of the .ly file, semitones: transposition)
-// Message to the page:   { id, exitCode, pdf, midis, log } or { id, error }
+// Message to the page:   { id, exitCode, pdf, midis, timing, log }
+//                        or { id, error }
 
 import { engrave, unpackData } from "./lilytub.js"
 
@@ -49,13 +50,13 @@ const ready = Promise.all([loadModule(), loadData()])
 onmessage = async ({ data: { id, source, semitones } }) => {
   try {
     const [module, dataFiles] = await ready
-    const { exitCode, pdf, midis, log } =
+    const { exitCode, pdf, midis, timing, log } =
       await engrave(module, dataFiles, source, semitones)
     // Copied, so that they have buffers of their own to transfer
     const pdfCopy = pdf ? pdf.slice() : null
     const midiCopies = midis.map((midi) => midi.slice())
     postMessage(
-      { id, exitCode, pdf: pdfCopy, midis: midiCopies, log },
+      { id, exitCode, pdf: pdfCopy, midis: midiCopies, timing, log },
       [pdfCopy, ...midiCopies].filter(Boolean).map(({ buffer }) => buffer)
     )
   }

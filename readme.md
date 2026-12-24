@@ -44,3 +44,5 @@ The checkout and its build live in `~/.cache/airsequel-sheet-music/`.
 In the play views, LilyPond files can be transposed
 and, if their scores have a `\midi` block, played
 with [Rumpl](https://github.com/ad-si/Rumpl).
+A cursor shows what is being played,
+and the metronome clicks on the beats of the score.

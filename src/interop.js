@@ -1,8 +1,11 @@
 import * as pdfjsLib from "pdfjs-dist"
 import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker"
 import LilyTubWorker from "./lilytub-worker.js?worker"
+import { alignToMetronome, Metronome } from "./metronome.js"
 import { readBpm, scaleTempo } from "./midi.js"
+import { PlaybackCursor } from "./playback-cursor.js"
 import { playMidis } from "./score-player.js"
+import { placeAt, readTimelines } from "./timing.js"
 
 // Let Vite bundle the worker and hand pdf.js a ready Worker instance.
 // This works in both dev and production, unlike pointing workerSrc at a
@@ -20,7 +23,7 @@ const lilyTubRuns = new Map()
 
 /** Engraves the bytes of a LilyPond file, transposed by `semitones`.
  * Returns the bytes of the PDF and of the MIDI files (one per score with
- * a \midi block) as `{ pdf, midis }`.
+ * a \midi block), and how they relate, as `{ pdf, midis, timing }`.
  * Errors and warnings of the run are logged to the console. */
 function engraveLilyPond (source, semitones) {
   if (!lilyTubWorker) {
@@ -33,14 +36,14 @@ function engraveLilyPond (source, semitones) {
   }
   const id = ++lilyTubRunId
   return new Promise((resolve, reject) => {
-    lilyTubRuns.set(id, ({ error, exitCode, pdf, midis, log }) => {
+    lilyTubRuns.set(id, ({ error, exitCode, pdf, midis, timing, log }) => {
       if (error) {
         reject(new Error(error))
         return
       }
       if (exitCode !== 0) console.warn("LilyTub:\n" + log.join("\n"))
       // LilyPond still writes a PDF for many erroneous scores
-      if (pdf) resolve({ pdf, midis })
+      if (pdf) resolve({ pdf, midis, timing })
       else reject(new Error("LilyTub wrote no PDF (exit code " + exitCode + ")"))
     })
     lilyTubWorker.postMessage({ id, source, semitones }, [source.buffer])
@@ -53,8 +56,12 @@ async function loadLilyPond (url, semitones) {
     throw new Error("Cannot load " + url + ": HTTP " + response.status)
   }
   const source = new Uint8Array(await response.arrayBuffer())
-  const { pdf, midis } = await engraveLilyPond(source, semitones)
-  return { pdf: await pdfjsLib.getDocument({ data: pdf }).promise, midis }
+  const { pdf, midis, timing } = await engraveLilyPond(source, semitones)
+  return {
+    pdf: await pdfjsLib.getDocument({ data: pdf }).promise,
+    midis,
+    timelines: readTimelines(timing, midis),
+  }
 }
 
 async function loadPdf (url) {
@@ -274,48 +281,29 @@ if (!customElements.get("pdf-page")) {
 }
 
 // Metronome as a custom element: Elm mounts it to start ticking and
-// unmounts it to stop, so playback can never outlive the play view.
-// Clicks are scheduled ahead of time via the Web Audio API because
-// JS timers alone are too imprecise for a steady beat.
+// unmounts it to stop, so it can never outlive the play view.
 if (!customElements.get("metronome-player")) {
   customElements.define("metronome-player", class extends HTMLElement {
+    static get observedAttributes () {
+      return ["bpm"]
+    }
+
     get bpm () {
       const value = Number.parseInt(this.getAttribute("bpm"), 10)
       return Number.isFinite(value) && value > 0 ? value : 90
     }
 
     connectedCallback () {
-      this.audioCtx = new AudioContext()
-      // The element is mounted as a result of a click,
-      // so resuming is permitted by autoplay policies
-      this.audioCtx.resume()
-      this.nextTickTime = this.audioCtx.currentTime + 0.1
-      this.timer = setInterval(() => this.scheduleTicks(), 25)
+      this.metronome = new Metronome(this.bpm)
+    }
+
+    attributeChangedCallback () {
+      this.metronome?.setBpm(this.bpm)
     }
 
     disconnectedCallback () {
-      clearInterval(this.timer)
-      this.audioCtx.close()
-    }
-
-    scheduleTicks () {
-      const lookahead = 0.1 // seconds
-      while (this.nextTickTime < this.audioCtx.currentTime + lookahead) {
-        this.click(this.nextTickTime)
-        this.nextTickTime += 60 / this.bpm
-      }
-    }
-
-    click (time) {
-      const oscillator = this.audioCtx.createOscillator()
-      const gain = this.audioCtx.createGain()
-      oscillator.frequency.value = 1000
-      gain.gain.setValueAtTime(1, time)
-      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.05)
-      oscillator.connect(gain)
-      gain.connect(this.audioCtx.destination)
-      oscillator.start(time)
-      oscillator.stop(time + 0.05)
+      this.metronome.stop()
+      this.metronome = null
     }
   })
 }
@@ -323,6 +311,7 @@ if (!customElements.get("metronome-player")) {
 // Plays the MIDI files of a LilyPond file at `bpm` beats per minute. Like
 // the metronome, Elm mounts it to start playing and unmounts it to stop.
 // If the tempo is changed, it continues at the same place of the music.
+// A cursor shows on the pages what is played.
 // Dispatches "ended" at the end, or if the file cannot be played.
 if (!customElements.get("midi-player")) {
   customElements.define("midi-player", class extends HTMLElement {
@@ -334,11 +323,14 @@ if (!customElements.get("midi-player")) {
       // Wait until Elm has set all attributes (see <pdf-doc>)
       await Promise.resolve()
       try {
-        const { midis } = await docOf(this).load()
+        const { midis, timelines } = await docOf(this).load()
         // Stopped while the file was loading
         if (!this.isConnected) return
         this.midis = midis
+        this.timelines = timelines
+        this.cursor = new PlaybackCursor()
         this.play()
+        this.updateCursor()
       }
       catch (error) {
         console.error("midi-player: failed to play", error)
@@ -353,6 +345,19 @@ if (!customElements.get("midi-player")) {
     disconnectedCallback () {
       this.playback?.stop()
       this.playback = null
+      cancelAnimationFrame(this.frame)
+      this.cursor?.remove()
+    }
+
+    updateCursor () {
+      if (!this.playback) {
+        this.cursor.remove()
+        return
+      }
+      const { index, seconds } = this.playback.position
+      const timeline = this.timelines[index]
+      this.cursor.show(timeline ? placeAt(timeline, seconds * this.factor) : null)
+      this.frame = requestAnimationFrame(() => this.updateCursor())
     }
 
     /** Starts playing, or continues with the current tempo */
@@ -363,19 +368,23 @@ if (!customElements.get("midi-player")) {
       // Elm only knows the rounded tempo of the file.
       const factor =
         bpm > 0 && bpm !== Math.round(fileBpm) ? bpm / fileBpm : 1
-      const { index, seconds } =
-        this.playback?.position ?? { index: 0, seconds: 0 }
-      const from =
-        { index, seconds: seconds * (this.factor ?? factor) / factor }
+      const position = this.playback?.position
+      const from = position && {
+        index: position.index,
+        seconds: position.seconds * this.factor / factor,
+      }
       this.factor = factor
-      this.playback = playMidis(
-        this.midis.map((midi) => scaleTempo(midi, factor)),
+      this.playback = playMidis({
+        midis: this.midis.map((midi) => scaleTempo(midi, factor)),
+        timelines: this.timelines,
+        factor,
         from,
-        () => {
+        align: alignToMetronome,
+        onEnded: () => {
           this.playback = null
           this.dispatchEvent(new CustomEvent("ended"))
-        }
-      )
+        },
+      })
     }
   })
 }

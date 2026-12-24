@@ -363,6 +363,8 @@ viewPageFrame song readDirection model numOfPages index leaf =
             Css.batch
               [ Css.property "filter" "invert(1)"
               , Css.opacity (Css.num 0.85)
+              , -- A bright blue once it is inverted
+              Css.property "--playback-cursor" "rgb(189 90 10 / 65%)"
               ]
           Sepia ->
             Css.property "mix-blend-mode" "multiply"
@@ -401,7 +403,8 @@ viewPageFrame song readDirection model numOfPages index leaf =
           )
     , div
         [ css <|
-            [ flex
+            [ relative -- The playback cursor is positioned in here
+            , flex
             , flex_col -- , case model.alignment of
             --     AlignTop ->
             --         justify_start

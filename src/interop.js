@@ -1,6 +1,7 @@
 import * as pdfjsLib from "pdfjs-dist"
 import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker"
 import LilyTubWorker from "./lilytub-worker.js?worker"
+import { readBpm, scaleTempo } from "./midi.js"
 import { playMidis } from "./score-player.js"
 
 // Let Vite bundle the worker and hand pdf.js a ready Worker instance.
@@ -90,9 +91,9 @@ function docOf (element) {
   }
 }
 
-// Loads a document only to report its page count, and whether it can be
-// played, back to Elm via a "numpages" event, so Elm can then mount one
-// <pdf-page> per page. Renders nothing.
+// Loads a document only to report its page count, and the tempo of its
+// (first) MIDI file or null if it has none, back to Elm via a "numpages"
+// event, so Elm can then mount one <pdf-page> per page. Renders nothing.
 if (!customElements.get("pdf-doc")) {
   customElements.define("pdf-doc", class extends HTMLElement {
     static get observedAttributes () {
@@ -116,11 +117,11 @@ if (!customElements.get("pdf-doc")) {
       if (!doc.id || this._loadedId === doc.id) return
       this._loadedId = doc.id
       let numPages = 0
-      let hasMidi = false
+      let midiBpm = null
       try {
         const { pdf, midis } = await doc.load()
         numPages = pdf.numPages
-        hasMidi = midis.length > 0
+        if (midis.length > 0) midiBpm = Math.round(readBpm(midis[0]))
       }
       catch (error) {
         // A failed load must not be cached, so it can be retried
@@ -132,7 +133,7 @@ if (!customElements.get("pdf-doc")) {
       if (this._loadedId !== doc.id) return
       if (numPages === 0) this._loadedId = null
       this.dispatchEvent(
-        new CustomEvent("numpages", { detail: { numPages, hasMidi } })
+        new CustomEvent("numpages", { detail: { numPages, midiBpm } })
       )
     }
   })
@@ -319,29 +320,62 @@ if (!customElements.get("metronome-player")) {
   })
 }
 
-// Plays the MIDI files of a LilyPond file. Like the metronome, Elm mounts
-// it to start playing and unmounts it to stop.
+// Plays the MIDI files of a LilyPond file at `bpm` beats per minute. Like
+// the metronome, Elm mounts it to start playing and unmounts it to stop.
+// If the tempo is changed, it continues at the same place of the music.
 // Dispatches "ended" at the end, or if the file cannot be played.
 if (!customElements.get("midi-player")) {
   customElements.define("midi-player", class extends HTMLElement {
+    static get observedAttributes () {
+      return ["bpm"]
+    }
+
     async connectedCallback () {
-      const ended = () => this.dispatchEvent(new CustomEvent("ended"))
       // Wait until Elm has set all attributes (see <pdf-doc>)
       await Promise.resolve()
       try {
         const { midis } = await docOf(this).load()
         // Stopped while the file was loading
         if (!this.isConnected) return
-        this.playback = playMidis(midis, ended)
+        this.midis = midis
+        this.play()
       }
       catch (error) {
         console.error("midi-player: failed to play", error)
-        ended()
+        this.dispatchEvent(new CustomEvent("ended"))
       }
+    }
+
+    attributeChangedCallback () {
+      if (this.playback) this.play()
     }
 
     disconnectedCallback () {
       this.playback?.stop()
+      this.playback = null
+    }
+
+    /** Starts playing, or continues with the current tempo */
+    play () {
+      const fileBpm = readBpm(this.midis[0])
+      const bpm = Number.parseInt(this.getAttribute("bpm"), 10)
+      // All scores are sped up alike, so their tempos keep their relation.
+      // Elm only knows the rounded tempo of the file.
+      const factor =
+        bpm > 0 && bpm !== Math.round(fileBpm) ? bpm / fileBpm : 1
+      const { index, seconds } =
+        this.playback?.position ?? { index: 0, seconds: 0 }
+      const from =
+        { index, seconds: seconds * (this.factor ?? factor) / factor }
+      this.factor = factor
+      this.playback = playMidis(
+        this.midis.map((midi) => scaleTempo(midi, factor)),
+        from,
+        () => {
+          this.playback = null
+          this.dispatchEvent(new CustomEvent("ended"))
+        }
+      )
     }
   })
 }

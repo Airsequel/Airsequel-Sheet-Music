@@ -32,19 +32,21 @@ function getWorker () {
 }
 
 class Playback {
-  constructor (midis, onEnded) {
+  constructor (midis, from, onEnded) {
     this.id = ++lastId
+    this.from = from
     this.onEnded = onEnded
     this.worker = getWorker()
     this.output = context.createGain()
     this.output.connect(context.destination)
     this.sources = new Set()
+    this.chunks = [] // { start, position } of the scheduled chunks
     this.chunkFrames = Math.round(context.sampleRate * chunkSeconds)
     this.requested = 0 // Number of chunks
     this.endTime = 0 // Context time at which the next chunk starts
     this.done = false
     this.worker.postMessage(
-      { type: "start", id: this.id, midis, sampleRate: context.sampleRate }
+      { type: "start", id: this.id, midis, sampleRate: context.sampleRate, from }
     )
     this.request()
   }
@@ -70,12 +72,12 @@ class Playback {
     }
     this.requested--
     this.done ||= message.done
-    if (message.left.length > 0) this.schedule(message.left, message.right)
+    if (message.left.length > 0) this.schedule(message)
     this.request()
     this.finishIfDone()
   }
 
-  schedule (left, right) {
+  schedule ({ left, right, position }) {
     const { sampleRate, currentTime } = context
     const buffer = context.createBuffer(2, left.length, sampleRate)
     buffer.copyToChannel(left, 0)
@@ -90,12 +92,26 @@ class Playback {
       : Math.ceil((currentTime + startDelaySeconds) * sampleRate) / sampleRate
     source.start(start)
     this.endTime = start + left.length / sampleRate
+    this.chunks.push({ start, position })
     this.sources.add(source)
     source.onended = () => {
       this.sources.delete(source)
       if (current !== this) return
       this.request()
       this.finishIfDone()
+    }
+  }
+
+  /** The position (see rumpl-worker.js) of the sound heard now */
+  get position () {
+    const now = context.currentTime - (context.outputLatency || 0)
+    const chunk = this.chunks.findLast(({ start }) => start <= now)
+    if (!chunk) return this.from
+    const { index, seconds } = chunk.position
+    // After a gap, the sound stays at the end of the last chunk
+    return {
+      index,
+      seconds: seconds + Math.min(now - chunk.start, chunkSeconds),
     }
   }
 
@@ -127,14 +143,15 @@ class Playback {
 }
 
 /** Plays MIDI files (Uint8Arrays) one after another, instead of whatever
- * is played. Returns the playback, which can be stopped with `stop()`.
+ * is played, from the position `from` (see rumpl-worker.js).
+ * Returns the playback, which can be stopped with `stop()`.
  * `onEnded` is called at the end or if playing failed, but not after
  * `stop()`. */
-export function playMidis (midis, onEnded) {
+export function playMidis (midis, from, onEnded) {
   current?.stop()
   context ??= new AudioContext()
   // Permitted by autoplay policies, as playing is the result of a click
   context.resume()
-  current = new Playback(midis, onEnded)
+  current = new Playback(midis, from, onEnded)
   return current
 }

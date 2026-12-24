@@ -83,7 +83,7 @@ type alias Model =
   , pageMaxWidth : Float-- In rem
   , centerPages : Bool
   , showDividers : Bool
-  , metronomeBpm : Maybe Int-- Nothing = use the tempo of the song
+  , metronomeBpm : Maybe Int-- Nothing = see resolveMetronomeBpm
   , metronomeRunning : Bool
   , pdfInfos : Dict.Dict ( String, Int ) PdfInfo-- By docKey
   , source : Maybe String-- Key of the chosen SheetSource
@@ -148,17 +148,26 @@ resolveShowPageNumbers model numOfPages =
     |> Maybe.withDefault (numOfPages > 2)
 
 
-{-| Without an explicit user choice, the metronome runs at the tempo
-from the song's metadata
+{-| The tempo of the metronome and of played LilyPond files.
+Without an explicit user choice, it is the one from the song's metadata,
+or else the one of the shown LilyPond file (`docUrl` is its URL).
 -}
-resolveMetronomeBpm : Model -> Song -> Int
-resolveMetronomeBpm model song =
-  case model.metronomeBpm of
-    Just bpm ->
-      bpm
-    Nothing ->
-      Types.Song.tempoBpm song
-        |> Maybe.withDefault metronomeBpmFallback
+resolveMetronomeBpm : Model -> Song -> Maybe String -> Int
+resolveMetronomeBpm model song docUrl =
+  let
+    -- The tempo is the same for all transpositions, so it is already
+    -- known while another one is being engraved
+    fileBpm =
+      model.pdfInfos
+        |> Dict.toList
+        |> List.filter (\( ( url, _ ), _ ) -> Just url == docUrl)
+        |> List.filterMap (\( _, info ) -> info.midiBpm)
+        |> List.head
+  in
+  [ model.metronomeBpm, Types.Song.tempoBpm song, fileBpm ]
+    |> List.filterMap identity
+    |> List.head
+    |> Maybe.withDefault metronomeBpmFallback
 
 
 toSongSettings : Model -> SongSettings
@@ -537,7 +546,7 @@ type alias PdfDoc =
 -}
 type alias PdfInfo =
   { numPages : Int
-  , hasMidi : Bool-- Whether it can be played
+  , midiBpm : Maybe Int-- Its own tempo, or Nothing if it cannot be played
   }
 
 
@@ -846,6 +855,7 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
                 [ attribute "url" doc.url
                 , attribute "source" doc.source
                 , attribute "transpose" (String.fromInt doc.transposition)
+                , attribute "bpm" (String.fromInt metronomeBpm)
                 , on "ended" (Json.Decode.succeed ScoreEnded)
                 , css [ Css.display Css.none ]
                 ]
@@ -886,13 +896,13 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
           ]
       , button
           [ css [ btnCss, markSelectedFor True False ]
-          , title "Increase metronome tempo"
+          , title "Increase tempo of metronome and score"
           , onClick (SetMetronomeBpm (metronomeBpm + metronomeBpmStep))
           ]
           [ text "+" ]
       , button
           [ css [ btnCss, markSelectedFor True False ]
-          , title "Decrease metronome tempo"
+          , title "Decrease tempo of metronome and score"
           , onClick (SetMetronomeBpm (metronomeBpm - metronomeBpmStep))
           ]
           [ text "−" ]
@@ -1013,6 +1023,14 @@ viewSong sharedModel readDirection model readOnlyId song =
     selectedSource =
       Types.SheetSource.select model.source sources
 
+    selectedDocUrl : Maybe String
+    selectedDocUrl =
+      case selectedSource of
+        Just (LilyPond file) ->
+          Just (fileContentUrl readOnlyId file.rowid)
+        _ ->
+          Nothing
+
     divImages : List (Html Msg) -> Html Msg
     divImages content =
       div
@@ -1058,7 +1076,7 @@ viewSong sharedModel readDirection model readOnlyId song =
         readOnlyId
         numOfPages
         playableDoc
-        (resolveMetronomeBpm model song)
+        (resolveMetronomeBpm model song selectedDocUrl)
         sources
         selectedSource
         (List.filter Types.File.isAudio song.files)
@@ -1108,7 +1126,10 @@ viewSong sharedModel readDirection model readOnlyId song =
               (Json.Decode.map2
                   PdfInfo
                   (Json.Decode.at [ "detail", "numPages" ] Json.Decode.int)
-                  (Json.Decode.at [ "detail", "hasMidi" ] Json.Decode.bool)
+                  (Json.Decode.at
+                      [ "detail", "midiBpm" ]
+                      (Json.Decode.nullable Json.Decode.int)
+                  )
               )
         , css [ Css.property "display" "none" ]
         ]
@@ -1126,7 +1147,7 @@ viewSong sharedModel readDirection model readOnlyId song =
             [ pdfDocLoader doc
             , arrangePages Nothing Nothing [ divCenter [ text loadingMessage ] ]
             ]
-        Just { numPages, hasMidi } ->
+        Just { numPages, midiBpm } ->
           div
             [ css [ h_full ] ]
             [ pdfDocLoader doc
@@ -1137,10 +1158,7 @@ viewSong sharedModel readDirection model readOnlyId song =
                 [ divCenter [ text <| "Could not load " ++ doc.kind ] ]
               else arrangePages
                 (Just numPages)
-                (if hasMidi
-                    then Just doc
-                    else Nothing
-                )
+                (Maybe.map (\_ -> doc) midiBpm)
                 (List.range 0 (numPages - 1)
                   |> List.map
                       (viewPdfPage song readDirection model doc numPages)

@@ -835,7 +835,6 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
               ]
           )
           sources
-        ++ placeholder
 
     -- Play and transpose LilyPond files
     lilyPondButtons =
@@ -896,21 +895,8 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
             _ ->
               text ""
           ]
-          ++ placeholder
         _ ->
           []
-
-    -- Gap between groups of buttons
-    placeholder =
-      [ div
-          [ css
-              [ if isHeaderBar
-                then w_3
-                else h_3
-              ]
-          ]
-          []
-      ]
 
     metronomeControls =
       [ button
@@ -995,12 +981,38 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
         [] ->
           []
         _ ->
-          placeholder
-          ++ List.indexedMap audioButton audioFiles
+          List.indexedMap audioButton audioFiles
           ++ [ model.playingAudio
             |> Maybe.map audioPlayer
             |> Maybe.withDefault (text "")
           ]
+
+    -- In the header bar a group moves to the next line as a whole.
+    -- Only one that is wider than the whole bar is wrapped itself.
+    viewGroup buttons =
+      div
+        [ css
+            [ flex
+            , if isHeaderBar
+              then Css.batch [ flex_row, flex_wrap, items_stretch ]
+              else flex_col
+            , gap_0_dot_5
+            ]
+        ]
+        buttons
+
+    groups =
+      [ backButton
+      , sourceButtons
+      , lilyPondButtons
+      , formattingButtons -- , alignmentButtons
+      , colorSchemeButtons
+      , pageWidthButtons
+      , metronomeControls
+      , audioControls
+      ]
+        |> List.filter (not << List.isEmpty)
+        |> List.map viewGroup
   in
   div
     [ css
@@ -1017,7 +1029,7 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
             , flex_wrap
             , w_full
             , items_stretch
-            , gap_x_0_dot_5
+            , gap_x_4
             , gap_y_0_dot_5
             ]
           else Css.batch
@@ -1029,19 +1041,11 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
             ]
         ]
     ]
-    (backButton
-      ++ placeholder
-      ++ sourceButtons
-      ++ lilyPondButtons
-      ++ formattingButtons
-      ++ placeholder-- ++ alignmentButtons
-      -- ++ placeholder
-      ++ colorSchemeButtons
-      ++ placeholder
-      ++ pageWidthButtons
-      ++ placeholder
-      ++ metronomeControls
-      ++ audioControls
+    (if isHeaderBar
+        then groups
+        else
+          -- Unlike a gap, these spacers shrink if the sidebar is too low
+          List.intersperse (div [ css [ h_3 ] ] []) groups
     )
 
 

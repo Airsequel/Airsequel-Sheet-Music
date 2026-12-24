@@ -24,4 +24,7 @@ suite =
     , test "addStarIf" <|
         \_ -> ( Utils.addStarIf True, Utils.addStarIf False )
           |> Expect.equal ( "⭐️ ", "" )
+    , test "signedInt" <|
+        \_ -> List.map Utils.signedInt [ 2, 0, -3 ]
+          |> Expect.equal [ "+2", "0", "−3" ]
     ]

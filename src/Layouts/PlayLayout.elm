@@ -85,8 +85,10 @@ type alias Model =
   , showDividers : Bool
   , metronomeBpm : Maybe Int-- Nothing = use the tempo of the song
   , metronomeRunning : Bool
-  , pdfPages : Dict.Dict String Int-- PDF content URL -> page count
+  , pdfInfos : Dict.Dict ( String, Int ) PdfInfo-- By docKey
   , source : Maybe String-- Key of the chosen SheetSource
+  , transposition : Int-- Of LilyPond files, in semitones
+  , playingScore : Bool-- Whether the LilyPond file is played
   }
 
 
@@ -96,6 +98,12 @@ pageMaxWidthDefault = 72
 
 pageMaxWidthStep : Float
 pageMaxWidthStep = 8
+
+
+{-| LilyPond files can be transposed by up to an octave in each direction
+-}
+transpositionMax : Int
+transpositionMax = 12
 
 
 metronomeBpmFallback : Int
@@ -127,6 +135,7 @@ defaultSettings sharedModel readDirection =
   , showDividers = True
   , metronomeBpm = Nothing
   , source = Nothing
+  , transposition = 0
   }
 
 
@@ -162,6 +171,7 @@ toSongSettings model =
   , showDividers = model.showDividers
   , metronomeBpm = model.metronomeBpm
   , source = model.source
+  , transposition = model.transposition
   }
 
 
@@ -196,8 +206,10 @@ init props sharedModel _ =
     , showDividers = settings.showDividers
     , metronomeBpm = settings.metronomeBpm
     , metronomeRunning = False
-    , pdfPages = Dict.empty
+    , pdfInfos = Dict.empty
     , source = settings.source
+    , transposition = settings.transposition
+    , playingScore = False
     }
   , Effect.none
   )
@@ -215,8 +227,11 @@ type Msg
   | SetMetronomeBpm Int
   | ToggleMetronome
   | ToggleAudio Int
-  | GotPdfPageCount String Int -- URL, page count
+  | GotPdfInfo PdfDoc PdfInfo
   | SetSource String -- Key of a SheetSource
+  | SetTransposition Int
+  | TogglePlayingScore
+  | ScoreEnded
   | NavigateBack
 
 
@@ -267,15 +282,33 @@ update props msg model =
               if model.playingAudio == Just rowid
                 then Nothing
                 else Just rowid
+          , playingScore = False
         }
       , Effect.none
       )
-    GotPdfPageCount url numPages ->
-      ( { model | pdfPages = Dict.insert url numPages model.pdfPages }
+    GotPdfInfo doc info ->
+      ( { model | pdfInfos = Dict.insert (docKey doc) info model.pdfInfos }
       , Effect.none
       )
     SetSource sourceKey ->
-      persist { model | source = Just sourceKey }
+      persist { model | source = Just sourceKey, playingScore = False }
+    SetTransposition semitones ->
+      persist
+        { model
+          | transposition = clamp -transpositionMax transpositionMax semitones
+          , playingScore = False
+        }
+    TogglePlayingScore ->
+      ( { model
+          | playingScore = not model.playingScore
+          , playingAudio = Nothing
+        }
+      , Effect.none
+      )
+    ScoreEnded ->
+      ( { model | playingScore = False }
+      , Effect.none
+      )
     NavigateBack ->
       ( model
       , Effect.back { fallbackUrl = "/songs/" ++ props.songId }
@@ -457,6 +490,7 @@ viewPdfPage song readDirection model doc numOfPages index =
         "pdf-page"
         [ attribute "url" doc.url
         , attribute "source" doc.source
+        , attribute "transpose" (String.fromInt doc.transposition)
         , attribute "page" (String.fromInt (index + 1))
         , attribute "count" (String.fromInt numOfPages)
         , attribute "direction" <|
@@ -493,8 +527,23 @@ LilyPond file, which interop.js engraves to a PDF first.
 type alias PdfDoc =
   { url : String
   , source : String
+  , transposition : Int-- In semitones, always 0 for PDF files
   , kind : String-- For messages, e.g. "PDF"
   }
+
+
+{-| What is known about a document once it is loaded.
+`numPages` is 0 if it could not be loaded.
+-}
+type alias PdfInfo =
+  { numPages : Int
+  , hasMidi : Bool-- Whether it can be played
+  }
+
+
+docKey : PdfDoc -> ( String, Int )
+docKey doc =
+  ( doc.url, doc.transposition )
 
 
 {-| The controls of the play view: a sidebar to the left of the pages in
@@ -503,6 +552,8 @@ the horizontal view, a header bar above them in the vertical view.
 `numOfPages` is `Nothing` while a PDF is loaded or a LilyPond file is
 engraved (or if that failed). The controls that act on the pages are
 disabled meanwhile, the others (e.g. to switch to another source) work.
+
+`playableDoc` is the shown LilyPond file, if it can be played.
 -}
 viewControls :
   Shared.Model
@@ -510,12 +561,13 @@ viewControls :
   -> Model
   -> String
   -> Maybe Int
+  -> Maybe PdfDoc
   -> Int
   -> List SheetSource
   -> Maybe SheetSource
   -> List File
   -> Html Msg
-viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm sources selectedSource audioFiles =
+viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc metronomeBpm sources selectedSource audioFiles =
   let
     theme =
       Theme.fromDarkMode (Shared.Model.isDark sharedModel)
@@ -743,6 +795,68 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
           sources
         ++ placeholder
 
+    -- Play and transpose LilyPond files
+    lilyPondButtons =
+      case selectedSource of
+        Just (LilyPond _) ->
+          [ button
+              [ css [ btnCss, markSelectedFor True model.playingScore ]
+              , title <|
+                  if numOfPages /= Nothing && playableDoc == Nothing
+                    then "Cannot be played, as the LilyPond file has no \\midi block"
+                    else "Play the score"
+              , disabled (playableDoc == Nothing)
+              , onClick TogglePlayingScore
+              ]
+              [ text
+                  (if model.playingScore
+                      then "⏹️"
+                      else "▶️"
+                  )
+              ]
+          , button
+              [ css [ btnCss, markSelectedFor True (model.transposition /= 0) ]
+              , title "Transposition in semitones (click to reset)"
+              , onClick (SetTransposition 0)
+              ]
+              [ text "♯"
+              , span
+                  [ css [ font_sans, text_xs ] ]
+                  [ text (" " ++ Utils.signedInt model.transposition) ]
+              ]
+          , button
+              [ css [ btnCss, markSelectedFor True False ]
+              , title "Transpose up by a semitone"
+              , disabled (model.transposition >= transpositionMax)
+              , onClick (SetTransposition (model.transposition + 1))
+              ]
+              [ text "+" ]
+          , button
+              [ css [ btnCss, markSelectedFor True False ]
+              , title "Transpose down by a semitone"
+              , disabled (model.transposition <= -transpositionMax)
+              , onClick (SetTransposition (model.transposition - 1))
+              ]
+              [ text "−" ]
+          , -- Hidden element that plays the score while it is mounted
+          case ( model.playingScore, playableDoc ) of
+            ( True, Just doc ) ->
+              node
+                "midi-player"
+                [ attribute "url" doc.url
+                , attribute "source" doc.source
+                , attribute "transpose" (String.fromInt doc.transposition)
+                , on "ended" (Json.Decode.succeed ScoreEnded)
+                , css [ Css.display Css.none ]
+                ]
+                []
+            _ ->
+              text ""
+          ]
+          ++ placeholder
+        _ ->
+          []
+
     -- Gap between groups of buttons
     placeholder =
       [ div
@@ -875,6 +989,7 @@ viewControls sharedModel readDirection model readOnlyId numOfPages metronomeBpm 
     (backButton
       ++ placeholder
       ++ sourceButtons
+      ++ lilyPondButtons
       ++ formattingButtons
       ++ placeholder-- ++ alignmentButtons
       -- ++ placeholder
@@ -934,14 +1049,15 @@ viewSong sharedModel readDirection model readOnlyId song =
         [ css [ text_center, font_sans, pt_8 ] ]
         content
 
-    controls : Maybe Int -> Html Msg
-    controls numOfPages =
+    controls : Maybe Int -> Maybe PdfDoc -> Html Msg
+    controls numOfPages playableDoc =
       viewControls
         sharedModel
         readDirection
         model
         readOnlyId
         numOfPages
+        playableDoc
         (resolveMetronomeBpm model song)
         sources
         selectedSource
@@ -952,12 +1068,12 @@ viewSong sharedModel readDirection model readOnlyId song =
     -- Shared by image pages and rendered PDF pages. Without a number
     -- of pages (PDF still loading, or failed to load), `pages` is a
     -- message instead.
-    arrangePages : Maybe Int -> List (Html Msg) -> Html Msg
-    arrangePages numOfPages pages =
+    arrangePages : Maybe Int -> Maybe PdfDoc -> List (Html Msg) -> Html Msg
+    arrangePages numOfPages playableDoc pages =
       case readDirection of
         ReadHorizontal ->
           divImages
-            [ controls numOfPages
+            [ controls numOfPages playableDoc
             , div
                 [ css <|
                     [ flex, flex_row, h_full ]-- Auto margins center the pages when they are
@@ -973,11 +1089,11 @@ viewSong sharedModel readDirection model readOnlyId song =
         ReadVertical ->
           div
             [ css [ flex, flex_col ] ]
-            [ controls numOfPages
+            [ controls numOfPages playableDoc
             , divImages pages
             ]
 
-    -- Hidden element that loads the PDF and reports its page count, so
+    -- Hidden element that loads the PDF and reports its PdfInfo, so
     -- Elm can mount one <pdf-page> per page (see interop.js).
     pdfDocLoader : PdfDoc -> Html Msg
     pdfDocLoader doc =
@@ -985,17 +1101,22 @@ viewSong sharedModel readDirection model readOnlyId song =
         "pdf-doc"
         [ attribute "url" doc.url
         , attribute "source" doc.source
+        , attribute "transpose" (String.fromInt doc.transposition)
         , on "numpages" <|
             Json.Decode.map
-              (GotPdfPageCount doc.url)
-              (Json.Decode.at [ "detail", "numPages" ] Json.Decode.int)
+              (GotPdfInfo doc)
+              (Json.Decode.map2
+                  PdfInfo
+                  (Json.Decode.at [ "detail", "numPages" ] Json.Decode.int)
+                  (Json.Decode.at [ "detail", "hasMidi" ] Json.Decode.bool)
+              )
         , css [ Css.property "display" "none" ]
         ]
         []
 
     viewPdfDoc : PdfDoc -> String -> Html Msg
     viewPdfDoc doc loadingMessage =
-      case Dict.get doc.url model.pdfPages of
+      case Dict.get (docKey doc) model.pdfInfos of
         -- The controls are shown right away (with the ones that act on
         -- the pages disabled), e.g. to switch to another source while
         -- a LilyPond file is being engraved
@@ -1003,46 +1124,49 @@ viewSong sharedModel readDirection model readOnlyId song =
           div
             [ css [ h_full ] ]
             [ pdfDocLoader doc
-            , arrangePages Nothing [ divCenter [ text loadingMessage ] ]
+            , arrangePages Nothing Nothing [ divCenter [ text loadingMessage ] ]
             ]
-        Just 0 ->
+        Just { numPages, hasMidi } ->
           div
             [ css [ h_full ] ]
             [ pdfDocLoader doc
-            , arrangePages
+            , if numPages == 0
+              then arrangePages
+                Nothing
                 Nothing
                 [ divCenter [ text <| "Could not load " ++ doc.kind ] ]
-            ]
-        Just numPages ->
-          div
-            [ css [ h_full ] ]
-            [ pdfDocLoader doc
-            , arrangePages (Just numPages) <|
+              else arrangePages
+                (Just numPages)
+                (if hasMidi
+                    then Just doc
+                    else Nothing
+                )
                 (List.range 0 (numPages - 1)
                   |> List.map
                       (viewPdfPage song readDirection model doc numPages)
                 )
             ]
 
-    pdfDoc : String -> String -> File -> PdfDoc
-    pdfDoc source kind file =
+    pdfDoc : String -> Int -> String -> File -> PdfDoc
+    pdfDoc source transposition kind file =
       { url = fileContentUrl readOnlyId file.rowid
       , source = source
+      , transposition = transposition
       , kind = kind
       }
   in
   case selectedSource of
     Just (Images imageFiles) ->
-      arrangePages (Just (List.length imageFiles)) <|
+      arrangePages (Just (List.length imageFiles)) Nothing <|
         (imageFiles
           |> List.indexedMap
               (viewImage song readDirection model readOnlyId imageFiles)
         )
     Just (Pdf file) ->
-      viewPdfDoc (pdfDoc "pdf" "PDF" file) "Loading PDF …"
+      viewPdfDoc (pdfDoc "pdf" 0 "PDF" file) "Loading PDF …"
     Just (LilyPond file) ->
       viewPdfDoc
-        (pdfDoc "ly" "LilyPond file" file)
+        (pdfDoc "ly" model.transposition "LilyPond file" file)
         "Engraving LilyPond file …"
     Nothing ->
       divCenter [ text "No files" ]

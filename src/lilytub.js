@@ -58,14 +58,61 @@ function directoryTree (files) {
   return build(root)
 }
 
-/** Engraves `source` (the bytes of a .ly file) to PDF.
+/** A LilyPond file that engraves source.ly transposed by a number of
+ * semitones. It hooks into the processing of each score's music, so it
+ * works for any file, however its music is written.
+ *
+ * Every number of semitones has two spellings (e.g. up 1 from C is C♯
+ * or D♭), 12 steps apart on the circle of fifths. For each score, the
+ * one that leaves the fewest accidentals in its key signatures is used. */
+function transposingWrapper (semitones) {
+  return `\\version "2.24.0"
+#(let* ((semitones ${semitones})
+        (up-fifths (modulo (* 7 semitones) 12)))
+
+  ;; Sharps (positive) or flats (negative) of a key signature
+  (define (key-fifths key-change)
+    (* 2 (apply + (map cdr (ly:music-property key-change 'pitch-alist '())))))
+
+  (define (accidentals keys fifths)
+    (apply + (map (lambda (key) (abs (+ key fifths))) keys)))
+
+  ;; The interval that spans the semitones and moves keys by the fifths
+  (define (interval fifths)
+    (let* ((octaves (/ (- semitones (* 7 fifths)) 12))
+           (steps (+ (* 4 fifths) (* 7 octaves)))
+           (octave (floor (/ steps 7)))
+           (step (modulo steps 7))
+           (natural (+ (* 12 octave) (list-ref '(0 2 4 5 7 9 11) step))))
+      (ly:make-pitch octave step (/ (- semitones natural) 2))))
+
+  (define (transpose-score music . _)
+    (let* ((found (map key-fifths (extract-named-music music 'KeyChangeEvent)))
+           (keys (if (null? found) '(0) found))
+           (down-fifths (- up-fifths 12)))
+      (ly:music-transpose
+       music
+       (interval (if (< (accidentals keys up-fifths)
+                        (accidentals keys down-fifths))
+                     up-fifths
+                     down-fifths)))))
+
+  (set! toplevel-music-functions
+        (cons transpose-score toplevel-music-functions)))
+\\include "source.ly"
+`
+}
+
+/** Engraves `source` (the bytes of a .ly file) to PDF, transposed by
+ * `semitones` (0 = as written).
  * `module` is the compiled lilytub.wasm, `dataFiles` the unpacked data
  * bundle. Every run gets a fresh instance, as the Scheme interpreter's
  * heap is never freed during a run.
- * Returns `{ exitCode, pdf, log }`, where `pdf` is the bytes of the first
- * PDF written (a score with several \book blocks writes several),
- * or null if none was written. */
-export async function engrave (module, dataFiles, source) {
+ * Returns `{ exitCode, pdf, midis, log }`, where `pdf` is the bytes of the
+ * first PDF written (a score with several \book blocks writes several),
+ * or null if none was written, and `midis` the bytes of the MIDI files
+ * (one per \midi block) in the order of their scores. */
+export async function engrave (module, dataFiles, source, semitones = 0) {
   const log = []
   const output = () => {
     const decoder = new TextDecoder()
@@ -86,7 +133,17 @@ export async function engrave (module, dataFiles, source) {
   const stderr = output()
   const work = new PreopenDirectory(
     "/work",
-    new Map([["score.ly", new File(source)]])
+    new Map(
+      semitones === 0
+        ? [["score.ly", new File(source)]]
+        : [
+          [
+            "score.ly",
+            new File(new TextEncoder().encode(transposingWrapper(semitones))),
+          ],
+          ["source.ly", new File(source)],
+        ]
+    )
   )
   const data = new PreopenDirectory("/data", directoryTree(dataFiles))
   const args = [
@@ -125,5 +182,11 @@ export async function engrave (module, dataFiles, source) {
     .filter((name) => name.endsWith(".pdf"))
     .sort()[0]
   const pdf = pdfName ? work.dir.contents.get(pdfName).data : null
-  return { exitCode, pdf, log }
+  // Named score.midi, score-1.midi, score-2.midi, …
+  const midis = [...work.dir.contents.keys()]
+    .map((name) => ({ name, match: name.match(/^score(?:-(\d+))?\.midi?$/) }))
+    .filter(({ match }) => match)
+    .sort((a, b) => Number(a.match[1] ?? 0) - Number(b.match[1] ?? 0))
+    .map(({ name }) => work.dir.contents.get(name).data)
+  return { exitCode, pdf, midis, log }
 }

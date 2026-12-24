@@ -7,6 +7,7 @@ module Types.SongSettings exposing
 
 import Dict exposing (Dict)
 import Json.Decode as JD exposing (Decoder)
+import Json.Decode.Pipeline as JDP
 import Json.Encode as JE
 
 
@@ -31,6 +32,9 @@ so the tempo from the song's metadata can be used once it is loaded.
 `source` is the key of the shown sheet source (see Types.SheetSource)
 for songs with several (e.g. scanned pages and a LilyPond file).
 `Nothing` as long as the user never chose one.
+
+`transposition` is the number of semitones by which LilyPond files
+are transposed.
 -}
 type alias SongSettings =
   { colorScheme : ColorScheme
@@ -41,6 +45,7 @@ type alias SongSettings =
   , showDividers : Bool
   , metronomeBpm : Maybe Int
   , source : Maybe String
+  , transposition : Int
   }
 
 
@@ -87,7 +92,8 @@ decoder =
         [ JD.field "source" (JD.nullable JD.string)
         , JD.succeed Nothing
         ]
-    )
+    )-- Settings stored before LilyPond files could be transposed lack it
+    |> JDP.optional "transposition" JD.int 0
 
 
 dictDecoder : Decoder (Dict String SongSettings)
@@ -118,6 +124,7 @@ encode settings =
         |> Maybe.map JE.string
         |> Maybe.withDefault JE.null
     )
+    , ( "transposition", JE.int settings.transposition )
     ]
 
 

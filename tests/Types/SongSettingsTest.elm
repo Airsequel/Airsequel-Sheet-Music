@@ -17,6 +17,7 @@ settings =
   , showDividers = False
   , metronomeBpm = Just 96
   , source = Just "file:7"
+  , transposition = -3
   }
 
 
@@ -37,7 +38,7 @@ suite =
           encodeDict dict
             |> JD.decodeValue dictDecoder
             |> Expect.equal (Ok dict)
-    , test "decodes settings stored before the metronome and sources existed" <|
+    , test "decodes settings stored before the metronome, sources and transposition existed" <|
         \_ -> JD.decodeString
           dictDecoder
           """
@@ -51,8 +52,8 @@ suite =
             }
           }
           """
-          |> Result.map (Dict.get "h:1" >> Maybe.map (\s -> ( s.colorScheme, s.metronomeBpm, s.source )))
-          |> Expect.equal (Ok (Just ( Dark, Nothing, Nothing )))
+          |> Result.map (Dict.get "h:1" >> Maybe.map (\s -> ( ( s.colorScheme, s.metronomeBpm ), s.source, s.transposition )))
+          |> Expect.equal (Ok (Just ( ( Dark, Nothing ), Nothing, 0 )))
     , test "falls back to the light scheme for unknown values" <|
         \_ -> JD.decodeString
           dictDecoder

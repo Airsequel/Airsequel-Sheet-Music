@@ -4,6 +4,7 @@ module Utils exposing
   , columnFileUrl
   , fileContentUrl
   , host
+  , signedInt
   , viewGraphQLErrors
   , viewHttpError
   )
@@ -17,6 +18,18 @@ import Svg.Styled as Svg
 import Svg.Styled.Attributes exposing (d, fill, viewBox)
 import Tailwind.Theme exposing (..)
 import Tailwind.Utilities exposing (..)
+
+
+{-| With an explicit sign, unless it is 0 (e.g. "+2", "−3", "0")
+-}
+signedInt : Int -> String
+signedInt int =
+  if int > 0
+    then "+" ++ String.fromInt int
+    else
+      if int < 0
+        then "−" ++ String.fromInt (abs int)
+        else "0"
 
 
 host : String

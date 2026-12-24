@@ -4,8 +4,9 @@
 // static/lilytub/ (see the makefile) and are only loaded once the first
 // .ly file is to be shown.
 //
-// Message from the page: { id, source } (source: Uint8Array of the .ly file)
-// Message to the page:   { id, exitCode, pdf, log } or { id, error }
+// Message from the page: { id, source, semitones }
+//   (source: Uint8Array of the .ly file, semitones: transposition)
+// Message to the page:   { id, exitCode, pdf, midis, log } or { id, error }
 
 import { engrave, unpackData } from "./lilytub.js"
 
@@ -45,15 +46,17 @@ async function loadData () {
 
 const ready = Promise.all([loadModule(), loadData()])
 
-onmessage = async ({ data: { id, source } }) => {
+onmessage = async ({ data: { id, source, semitones } }) => {
   try {
     const [module, dataFiles] = await ready
-    const { exitCode, pdf, log } = await engrave(module, dataFiles, source)
-    // Copied, so that it has a buffer of its own to transfer
+    const { exitCode, pdf, midis, log } =
+      await engrave(module, dataFiles, source, semitones)
+    // Copied, so that they have buffers of their own to transfer
     const pdfCopy = pdf ? pdf.slice() : null
+    const midiCopies = midis.map((midi) => midi.slice())
     postMessage(
-      { id, exitCode, pdf: pdfCopy, log },
-      pdfCopy ? [pdfCopy.buffer] : []
+      { id, exitCode, pdf: pdfCopy, midis: midiCopies, log },
+      [pdfCopy, ...midiCopies].filter(Boolean).map(({ buffer }) => buffer)
     )
   }
   catch (error) {

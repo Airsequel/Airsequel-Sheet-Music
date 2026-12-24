@@ -1,6 +1,7 @@
 import * as pdfjsLib from "pdfjs-dist"
 import PdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?worker"
 import LilyTubWorker from "./lilytub-worker.js?worker"
+import { playMidis } from "./score-player.js"
 
 // Let Vite bundle the worker and hand pdf.js a ready Worker instance.
 // This works in both dev and production, unlike pointing workerSrc at a
@@ -16,9 +17,11 @@ let lilyTubWorker = null
 let lilyTubRunId = 0
 const lilyTubRuns = new Map()
 
-/** Engraves the bytes of a LilyPond file to PDF and returns the PDF's
- * bytes. Errors and warnings of the run are logged to the console. */
-function engraveLilyPond (source) {
+/** Engraves the bytes of a LilyPond file, transposed by `semitones`.
+ * Returns the bytes of the PDF and of the MIDI files (one per score with
+ * a \midi block) as `{ pdf, midis }`.
+ * Errors and warnings of the run are logged to the console. */
+function engraveLilyPond (source, semitones) {
   if (!lilyTubWorker) {
     lilyTubWorker = new LilyTubWorker()
     lilyTubWorker.onmessage = ({ data }) => {
@@ -29,52 +32,71 @@ function engraveLilyPond (source) {
   }
   const id = ++lilyTubRunId
   return new Promise((resolve, reject) => {
-    lilyTubRuns.set(id, ({ error, exitCode, pdf, log }) => {
+    lilyTubRuns.set(id, ({ error, exitCode, pdf, midis, log }) => {
       if (error) {
         reject(new Error(error))
         return
       }
       if (exitCode !== 0) console.warn("LilyTub:\n" + log.join("\n"))
       // LilyPond still writes a PDF for many erroneous scores
-      if (pdf) resolve(pdf)
+      if (pdf) resolve({ pdf, midis })
       else reject(new Error("LilyTub wrote no PDF (exit code " + exitCode + ")"))
     })
-    lilyTubWorker.postMessage({ id, source }, [source.buffer])
+    lilyTubWorker.postMessage({ id, source, semitones }, [source.buffer])
   })
 }
 
-async function loadLilyPondAsPdf (url) {
+async function loadLilyPond (url, semitones) {
   const response = await fetch(url)
   if (!response.ok) {
     throw new Error("Cannot load " + url + ": HTTP " + response.status)
   }
   const source = new Uint8Array(await response.arrayBuffer())
-  return pdfjsLib.getDocument({ data: await engraveLilyPond(source) }).promise
+  const { pdf, midis } = await engraveLilyPond(source, semitones)
+  return { pdf: await pdfjsLib.getDocument({ data: pdf }).promise, midis }
 }
 
-// PDFs are loaded once per URL and shared between the page-count lookup
-// and the per-page <pdf-page> elements, so the document is only fetched
-// and parsed a single time. With `source` "ly", the URL points to a
-// LilyPond file, which is engraved to a PDF first.
-const pdfDocCache = new Map()
-function loadPdf (url, source) {
-  if (!pdfDocCache.has(url)) {
-    pdfDocCache.set(
-      url,
-      source === "ly"
-        ? loadLilyPondAsPdf(url)
-        : pdfjsLib.getDocument({ url }).promise
-    )
+async function loadPdf (url) {
+  return { pdf: await pdfjsLib.getDocument({ url }).promise, midis: [] }
+}
+
+// Documents are loaded once and shared between the page-count lookup, the
+// per-page <pdf-page> elements and the <midi-player>, so each is only
+// fetched and parsed a single time. With the `source` "ly", the URL points
+// to a LilyPond file, which is engraved first, transposed by `transpose`
+// semitones.
+const docCache = new Map()
+
+/** The document that an element's attributes refer to.
+ * `id` is null if they refer to none. */
+function docOf (element) {
+  const url = element.getAttribute("url")
+  const source = element.getAttribute("source")
+  const semitones =
+    Number.parseInt(element.getAttribute("transpose"), 10) || 0
+  const id = url ? [source, semitones, url].join(" ") : null
+  return {
+    id,
+    url,
+    load () {
+      if (!docCache.has(id)) {
+        docCache.set(
+          id,
+          source === "ly" ? loadLilyPond(url, semitones) : loadPdf(url)
+        )
+      }
+      return docCache.get(id)
+    },
   }
-  return pdfDocCache.get(url)
 }
 
-// Loads a PDF only to report its page count back to Elm via a "numpages"
-// event, so Elm can then mount one <pdf-page> per page. Renders nothing.
+// Loads a document only to report its page count, and whether it can be
+// played, back to Elm via a "numpages" event, so Elm can then mount one
+// <pdf-page> per page. Renders nothing.
 if (!customElements.get("pdf-doc")) {
   customElements.define("pdf-doc", class extends HTMLElement {
     static get observedAttributes () {
-      return ["url", "source"]
+      return ["url", "source", "transpose"]
     }
 
     connectedCallback () {
@@ -90,23 +112,27 @@ if (!customElements.get("pdf-doc")) {
       // calls this. Wait until all are set, as otherwise a new element
       // would start loading with its `url` before its `source` is known.
       await Promise.resolve()
-      const url = this.getAttribute("url")
-      if (!url || this._loadedUrl === url) return
-      this._loadedUrl = url
+      const doc = docOf(this)
+      if (!doc.id || this._loadedId === doc.id) return
+      this._loadedId = doc.id
       let numPages = 0
+      let hasMidi = false
       try {
-        const pdf = await loadPdf(url, this.getAttribute("source"))
+        const { pdf, midis } = await doc.load()
         numPages = pdf.numPages
+        hasMidi = midis.length > 0
       }
       catch (error) {
         // A failed load must not be cached, so it can be retried
-        pdfDocCache.delete(url)
-        this._loadedUrl = null
-        numPages = 0
-        console.error("pdf-doc: failed to load", url, error)
+        docCache.delete(doc.id)
+        console.error("pdf-doc: failed to load", doc.url, error)
       }
+      // Elm would take a late result for the one of the document that
+      // the element shows by now
+      if (this._loadedId !== doc.id) return
+      if (numPages === 0) this._loadedId = null
       this.dispatchEvent(
-        new CustomEvent("numpages", { detail: { numPages } })
+        new CustomEvent("numpages", { detail: { numPages, hasMidi } })
       )
     }
   })
@@ -120,8 +146,8 @@ if (!customElements.get("pdf-page")) {
   customElements.define("pdf-page", class extends HTMLElement {
     static get observedAttributes () {
       return [
-        "url", "source", "page", "count", "direction", "max-width",
-        "multipage", "center"
+        "url", "source", "transpose", "page", "count", "direction",
+        "max-width", "multipage", "center"
       ]
     }
 
@@ -181,16 +207,18 @@ if (!customElements.get("pdf-page")) {
     }
 
     async render () {
-      const url = this.getAttribute("url")
+      // Wait until Elm has set all attributes (see <pdf-doc>)
+      await Promise.resolve()
+      const doc = docOf(this)
       const pageNum = Number.parseInt(this.getAttribute("page"), 10)
-      if (!url || !Number.isFinite(pageNum)) return
+      if (!doc.id || !Number.isFinite(pageNum)) return
 
-      const token = url + "#" + pageNum
+      const token = doc.id + "#" + pageNum
       if (this._renderedToken === token) return
       this._renderedToken = token
 
       try {
-        const pdf = await loadPdf(url, this.getAttribute("source"))
+        const { pdf } = await doc.load()
         const page = await pdf.getPage(pageNum)
         // Render above CSS size so the page stays crisp when zoomed in, but
         // bound the resolution three ways so many pages can be mounted at
@@ -224,13 +252,16 @@ if (!customElements.get("pdf-page")) {
           canvasContext: canvas.getContext("2d"),
           viewport
         }).promise
+        // Another page was requested in the meantime
+        if (this._renderedToken !== token) return
         this.canvas = canvas
         this.styleCanvas()
         this.replaceChildren(canvas)
       }
       catch (error) {
+        if (this._renderedToken !== token) return
         this._renderedToken = null
-        console.error("pdf-page: failed to render", url, pageNum, error)
+        console.error("pdf-page: failed to render", doc.url, pageNum, error)
         const message = document.createElement("p")
         message.textContent = "Could not render PDF page"
         message.style.fontFamily = "sans-serif"
@@ -284,6 +315,33 @@ if (!customElements.get("metronome-player")) {
       gain.connect(this.audioCtx.destination)
       oscillator.start(time)
       oscillator.stop(time + 0.05)
+    }
+  })
+}
+
+// Plays the MIDI files of a LilyPond file. Like the metronome, Elm mounts
+// it to start playing and unmounts it to stop.
+// Dispatches "ended" at the end, or if the file cannot be played.
+if (!customElements.get("midi-player")) {
+  customElements.define("midi-player", class extends HTMLElement {
+    async connectedCallback () {
+      const ended = () => this.dispatchEvent(new CustomEvent("ended"))
+      // Wait until Elm has set all attributes (see <pdf-doc>)
+      await Promise.resolve()
+      try {
+        const { midis } = await docOf(this).load()
+        // Stopped while the file was loading
+        if (!this.isConnected) return
+        this.playback = playMidis(midis, ended)
+      }
+      catch (error) {
+        console.error("midi-player: failed to play", error)
+        ended()
+      }
+    }
+
+    disconnectedCallback () {
+      this.playback?.stop()
     }
   })
 }

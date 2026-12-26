@@ -261,7 +261,7 @@ type Msg
   | ToggleMetronome
   | ToggleAudio Int
   | GotPdfInfo PdfDoc PdfInfo
-  | SetSource String -- Key of a SheetSource
+  | SetSource SheetSource
   | SetTransposition Int
   | TogglePlayingScore
   | ScoreEnded
@@ -326,8 +326,26 @@ update props sharedModel route msg model =
       ( { model | pdfInfos = Dict.insert (docKey doc) info model.pdfInfos }
       , Effect.none
       )
-    SetSource sourceKey ->
-      persist { model | source = Just sourceKey, playingScore = False }
+    SetSource source ->
+      let
+        ( newModel, saveSettings ) =
+          persist
+            { model
+              | source = Just (Types.SheetSource.key source)
+              , playingScore = False
+            }
+      in
+      ( newModel
+      , case Types.SheetSource.instrumentPart source of
+          -- Also show this part of the other songs
+          Just part ->
+            Effect.batch
+              [ saveSettings
+              , Effect.sendSharedMsg (Shared.Msg.SetPreferredPart part)
+              ]
+          Nothing ->
+            saveSettings
+      )
     SetTransposition semitones ->
       persist
         { model
@@ -874,7 +892,7 @@ viewControls sharedModel readDirection model playlistNav readOnlyId numOfPages p
       ]
 
     -- Switch between the sources of songs with several
-    -- (e.g. scanned pages and a LilyPond file)
+    -- (e.g. scanned pages and a LilyPond file, or several instrument parts)
     sourceButtons =
       if List.length sources < 2
         then []
@@ -887,7 +905,7 @@ viewControls sharedModel readDirection model playlistNav readOnlyId numOfPages p
                       (Maybe.map Types.SheetSource.key selectedSource)
                   ]
               , title ("Show " ++ Types.SheetSource.description source)
-              , onClick (SetSource (Types.SheetSource.key source))
+              , onClick (SetSource source)
               ]
               [ span
                   [ css [ font_sans, text_xs ] ]
@@ -1126,7 +1144,11 @@ viewSong sharedModel readDirection model playlistNav readOnlyId song =
 
     selectedSource : Maybe SheetSource
     selectedSource =
-      Types.SheetSource.select model.source sources
+      Types.SheetSource.select
+        { sourceKey = model.source
+        , preferredPart = sharedModel.preferredPart
+        }
+        sources
 
     showHeading : Bool
     showHeading =
@@ -1284,7 +1306,7 @@ viewSong sharedModel readDirection model playlistNav readOnlyId song =
       }
   in
   case selectedSource of
-    Just (Images imageFiles) ->
+    Just (Images _ imageFiles) ->
       arrangePages (Just (List.length imageFiles)) Nothing <|
         (imageFiles
           |> List.indexedMap

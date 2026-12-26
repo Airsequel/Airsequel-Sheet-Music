@@ -11,6 +11,7 @@ port module Effect exposing
   , clearReadonlyId
   , saveReadonlyId
   , saveColorPref
+  , savePreferredPart
   , saveSongSettings
   , sendSharedMsg
   , map
@@ -24,7 +25,7 @@ port module Effect exposing
 @docs sendCmd, sendMsg, sendSharedMsg
 @docs pushRoute, replaceRoute, back, loadExternalUrl
 @docs clearReadonlyId, saveReadonlyId, saveColorPref
-@docs saveSongSettings
+@docs savePreferredPart, saveSongSettings
 
 @docs map, toCmd
 
@@ -86,6 +87,14 @@ saveColorPref pref =
   SendToLocalStorage
     { key = "colorPref"
     , value = Json.Encode.string pref
+    }
+
+
+savePreferredPart : String -> Effect msg
+savePreferredPart part =
+  SendToLocalStorage
+    { key = "preferredPart"
+    , value = Json.Encode.string part
     }
 
 

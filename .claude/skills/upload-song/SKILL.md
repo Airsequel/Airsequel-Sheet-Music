@@ -119,6 +119,12 @@ with its zero-padding kept (`07.png` → `07`), so names sort correctly.
 Override with `--name-template`; available placeholders are `{name}`,
 `{page}`, `{stem}`.
 
+If the pages are several instrument parts of the same song, keep them in one
+song and end the names of all its pages with the part (`C`, `Bb`, `Eb` or `F`,
+optionally with a clef) before the page number, e.g. `Blues 1 Bb 1`,
+`Blues 1 Eb 1`, `Doxy C (Bass Clef) 1`. The play views then show a button
+per part.
+
 ## Notes
 
 - The schema: `songs(name, interpreter, composer, arranger, instrumentation,

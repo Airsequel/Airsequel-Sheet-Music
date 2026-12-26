@@ -28,3 +28,4 @@ type Msg
   | SetColorPref ColorPref
   | SystemDarkChanged Bool
   | SetSongSettings String SongSettings
+  | SetPreferredPart String

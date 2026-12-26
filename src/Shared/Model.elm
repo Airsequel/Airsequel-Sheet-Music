@@ -43,6 +43,7 @@ type alias Model =
   , colorPref : ColorPref
   , systemDark : Bool
   , songSettings : Dict String SongSettings
+  , preferredPart : Maybe String-- Last chosen instrument part, e.g. "Eb"
   }
 
 

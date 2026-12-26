@@ -422,7 +422,8 @@ export const flags = ({ env }) => {
     readonlyId: JSON.parse(window.localStorage.readonlyId || null),
     colorPref: colorPref,
     systemDark: darkQuery.matches,
-    songSettings: songSettings
+    songSettings: songSettings,
+    preferredPart: JSON.parse(window.localStorage.preferredPart || null)
   }
 }
 

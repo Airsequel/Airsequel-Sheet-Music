@@ -319,12 +319,13 @@ type alias Flags =
   , colorPref : ColorPref
   , systemDark : Bool
   , songSettings : Dict String SongSettings
+  , preferredPart : Maybe String
   }
 
 
 decoder : Json.Decode.Decoder Flags
 decoder =
-  Json.Decode.map4
+  Json.Decode.map5
     Flags
     (Json.Decode.field "readonlyId" (Json.Decode.maybe Json.Decode.string))
     (Json.Decode.field "colorPref" Json.Decode.string
@@ -338,6 +339,7 @@ decoder =
         , Json.Decode.succeed Dict.empty
         ]
     )
+    (Json.Decode.maybe (Json.Decode.field "preferredPart" Json.Decode.string))
 
 
 -- INIT
@@ -365,6 +367,7 @@ init flagsResult _ =
       , colorPref = Auto
       , systemDark = False
       , songSettings = Dict.empty
+      , preferredPart = Nothing
       }
   in
   case flagsResult of
@@ -375,6 +378,7 @@ init flagsResult _ =
             | colorPref = flags.colorPref
             , systemDark = flags.systemDark
             , songSettings = flags.songSettings
+            , preferredPart = flags.preferredPart
           }
       in
       case flags.readonlyId of
@@ -564,6 +568,10 @@ update _ msg model =
       in
       ( { model | songSettings = newSongSettings }
       , Effect.saveSongSettings newSongSettings
+      )
+    Shared.Msg.SetPreferredPart part ->
+      ( { model | preferredPart = Just part }
+      , Effect.savePreferredPart part
       )
 
 

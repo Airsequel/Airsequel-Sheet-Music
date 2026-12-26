@@ -13,6 +13,7 @@ import Http
 import Layouts
 import Markdown
 import Page exposing (Page)
+import PlaylistNav exposing (PlaylistNav)
 import Route exposing (Route)
 import Shared
 import Shared.Model
@@ -29,7 +30,7 @@ page : Shared.Model -> Route { songId : String } -> Page Model Msg
 page sharedModel route =
   let
     document =
-      view sharedModel
+      view sharedModel route
   in
   Page.new
     { init = init sharedModel route
@@ -44,6 +45,7 @@ page sharedModel route =
 
 
 -- INIT
+
 type alias Model =
   { songsResult : GraphQL.Response (List Song) }
 
@@ -118,9 +120,45 @@ bytesResponse response =
 
 -- VIEW
 
+{-| Links to the previous and next song of the playlist
+the song was opened from
+-}
+viewPlaylistNav : Theme -> PlaylistNav -> Html msg
+viewPlaylistNav theme { playlist, previous, next } =
+  let
+    linkCss =
+      css [ underline, text_color theme.textLink ]
 
-viewSong : Theme -> String -> Song -> Html Msg
-viewSong theme readOnlyId song =
+    songLink label songId =
+      case songId of
+        Just rowid ->
+          a
+            [ href
+                ("/songs/"
+                  ++ String.fromInt rowid
+                  ++ PlaylistNav.toQuery (Just playlist.rowid)
+                )
+            , linkCss
+            , css [ shrink_0 ]
+            ]
+            [ text label ]
+        Nothing ->
+          span
+            [ css [ shrink_0, text_color theme.textMuted ] ]
+            [ text label ]
+  in
+  div
+    [ css [ flex, items_center, justify_between, gap_4, mb_6, text_sm ] ]
+    [ songLink "← Previous" previous
+    , a
+        [ href ("/playlists/" ++ String.fromInt playlist.rowid), linkCss ]
+        [ text playlist.name ]
+    , songLink "Next →" next
+    ]
+
+
+viewSong : Theme -> String -> Maybe Int -> Song -> Html Msg
+viewSong theme readOnlyId playlistId song =
   let
     keySpan value =
       span
@@ -233,6 +271,9 @@ viewSong theme readOnlyId song =
           then text ""
           else
             let
+              songPath =
+                String.fromInt song.rowid ++ PlaylistNav.toQuery playlistId
+
               buttonCss =
                 css
                   [ inline_block
@@ -256,16 +297,14 @@ viewSong theme readOnlyId song =
               -- page via pdf.js) support the horizontal and vertical views
               a
                   [ href
-                      ("/songs/horizontal/"
-                        ++ String.fromInt song.rowid
-                      )
+                      ("/songs/horizontal/" ++ songPath)
                   , buttonCss
                   ]
                   [ arrowIconVert [ inline_block, w_6, h_6, rotate_90 ]
                   , span [] [ text "Horizontal View" ]
                   ]
               , a
-                  [ href ("/songs/vertical/" ++ String.fromInt song.rowid)
+                  [ href ("/songs/vertical/" ++ songPath)
                   , buttonCss
                   ]
                   [ arrowIconVert [ inline_block, w_6, h_6 ]
@@ -445,18 +484,38 @@ viewDescription theme maybeDescription =
       text ""
 
 
-view : Shared.Model -> Model -> View Msg
-view sharedModel model =
+view : Shared.Model -> Route { songId : String } -> Model -> View Msg
+view sharedModel route model =
+  let
+    theme =
+      Theme.fromDarkMode (Shared.Model.isDark sharedModel)
+
+    content =
+      viewContent sharedModel theme (PlaylistNav.fromQuery route.query) model
+
+    playlistNav =
+      PlaylistNav.playlistNav
+        sharedModel.playlistsResult
+        route.query
+        route.params.songId
+  in
+  case playlistNav of
+    Just nav ->
+      { content
+        | body = toUnstyled (viewPlaylistNav theme nav) :: content.body
+      }
+    Nothing ->
+      content
+
+
+viewContent : Shared.Model -> Theme -> Maybe Int -> Model -> View Msg
+viewContent sharedModel theme playlistId model =
   case model.songsResult of
     Ok gqlRes ->
       case gqlRes.data of
         Just songs ->
           case songs.root of
             song :: _ ->
-              let
-                theme =
-                  Theme.fromDarkMode (Shared.Model.isDark sharedModel)
-              in
               { title = song.name
               , body = [ toUnstyled <|
                     div
@@ -467,6 +526,7 @@ view sharedModel model =
                               ""
                               sharedModel.readonlyId
                           )
+                          playlistId
                           song
                       ]
                 ]

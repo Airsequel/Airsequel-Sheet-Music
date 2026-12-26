@@ -507,12 +507,12 @@ viewSongsTable theme isLoading songs =
             favoriteSongs =
               songs
                 |> List.filter .isFavorite
-                |> List.map (SongsTable.viewSong theme)
+                |> List.map (SongsTable.viewSong theme Nothing)
 
             otherSongs =
               songs
                 |> List.filter (not << .isFavorite)
-                |> List.map (SongsTable.viewSong theme)
+                |> List.map (SongsTable.viewSong theme Nothing)
 
             separator =
               if List.isEmpty favoriteSongs || List.isEmpty otherSongs

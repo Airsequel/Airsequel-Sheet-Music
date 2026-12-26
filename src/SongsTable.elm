@@ -10,6 +10,7 @@ used by both the home page and the playlist detail page.
 import Css
 import Html.Styled exposing (..)
 import Html.Styled.Attributes exposing (..)
+import PlaylistNav
 import Svg.Styled as Svg
 import Svg.Styled.Attributes exposing (d, fill, viewBox)
 import Tailwind.Utilities exposing (..)
@@ -82,9 +83,15 @@ tableHead theme =
     ]
 
 
-viewSong : Theme -> Song -> Html msg
-viewSong theme song =
+{-| One row of the table. The rowid of the playlist is included in the
+links to the song, so one can step through the playlist from there.
+-}
+viewSong : Theme -> Maybe Int -> Song -> Html msg
+viewSong theme playlistId song =
   let
+    songPath =
+      String.fromInt song.rowid ++ PlaylistNav.toQuery playlistId
+
     tdSty additions =
       td
         [ css <|
@@ -106,7 +113,7 @@ viewSong theme song =
         []
         [ text <| addStarIf song.isFavorite
         , a
-            [ href <| "/songs/" ++ String.fromInt song.rowid
+            [ href <| "/songs/" ++ songPath
             , css [ underline, text_color theme.textLink ]
             ]
             [ text song.name
@@ -126,14 +133,14 @@ viewSong theme song =
             [ a
                 [ href <|
                     "/songs/horizontal/"
-                    ++ String.fromInt song.rowid
+                    ++ songPath
                 , buttonStyle theme [ p_0_dot_5 ]
                 ]
                 [ arrowIconVert [ rotate_90 ] ]
             , a
                 [ href <|
                     "/songs/vertical/"
-                    ++ String.fromInt song.rowid
+                    ++ songPath
                 , buttonStyle theme [ p_0_dot_5 ]
                 ]
                 [ arrowIconVert [] ]
@@ -156,12 +163,13 @@ viewSong theme song =
     ]
 
 
-{-| A complete songs table (header + rows) in the given order.
+{-| A complete songs table (header + rows) of a playlist,
+given by its rowid, in the given order.
 -}
-viewTable : Theme -> List Song -> Html msg
-viewTable theme songs =
+viewTable : Theme -> Int -> List Song -> Html msg
+viewTable theme playlistId songs =
   Html.Styled.table
     [ css [ w_full, bg_color theme.bgPanel ] ]
     [ tableHead theme
-    , tbody [] (List.map (viewSong theme) songs)
+    , tbody [] (List.map (viewSong theme (Just playlistId)) songs)
     ]

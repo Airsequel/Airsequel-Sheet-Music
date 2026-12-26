@@ -18,7 +18,9 @@ import Html.Styled.Keyed as Keyed
 import Json.Decode
 import Layout exposing (Layout)
 import Maybe exposing (withDefault)
+import PlaylistNav exposing (PlaylistNav)
 import Route exposing (Route)
+import Route.Path
 import Shared
 import Shared.Model
 import Shared.Msg
@@ -42,13 +44,14 @@ type alias Props =
 
 
 layout : Props -> Shared.Model -> Route () -> Layout () Model Msg contentMsg
-layout settings sharedModel _ =
+layout settings sharedModel route =
   Layout.new
     { init = init settings sharedModel
-    , update = update settings
-    , view = view settings sharedModel
+    , update = update settings sharedModel route
+    , view = view settings sharedModel route
     , subscriptions = subscriptions
     }
+    |> Layout.withOnUrlChanged UrlChanged
 
 
 htmlIf : Bool -> Html msg -> Html msg
@@ -263,10 +266,13 @@ type Msg
   | TogglePlayingScore
   | ScoreEnded
   | NavigateBack
+  | GoToSong Int
+  | UrlChanged { from : Route (), to : Route () }
 
 
-update : Props -> Msg -> Model -> ( Model, Effect Msg )
-update props msg model =
+update :
+  Props -> Shared.Model -> Route () -> Msg -> Model -> ( Model, Effect Msg )
+update props sharedModel route msg model =
   let
     -- Apply a settings change and store it for this song
     -- and reading direction in local storage
@@ -341,8 +347,36 @@ update props msg model =
       )
     NavigateBack ->
       ( model
-      , Effect.back { fallbackUrl = "/songs/" ++ props.songId }
+      , Effect.back
+          { fallbackUrl = "/songs/"
+            ++ props.songId
+            ++ PlaylistNav.toQuery (PlaylistNav.fromQuery route.query)
+          }
       )
+    GoToSong rowid ->
+      let
+        params =
+          { songId = String.fromInt rowid }
+      in
+      -- Replaces the history entry, so the back button still leaves
+      -- the play view instead of going through all the played songs
+      ( model
+      , Effect.replaceRoute
+          { path = case props.readDirection of
+              ReadHorizontal ->
+                Route.Path.Songs_Horizontal_SongId_ params
+              ReadVertical ->
+                Route.Path.Songs_Vertical_SongId_ params
+          , query = route.query
+          , hash = Nothing
+          }
+      )
+    UrlChanged { from, to } ->
+      -- Elm Land keeps the layout's model when switching between songs,
+      -- but the settings, the playback, etc. belong to a single song
+      if from.path == to.path
+        then ( model, Effect.none )
+        else init props sharedModel ()
 
 
 subscriptions : Model -> Sub Msg
@@ -590,11 +624,14 @@ engraved (or if that failed). The controls that act on the pages are
 disabled meanwhile, the others (e.g. to switch to another source) work.
 
 `playableDoc` is the shown LilyPond file, if it can be played.
+
+`playlistNav` is only set for songs opened from a playlist.
 -}
 viewControls :
   Shared.Model
   -> ReadDirection
   -> Model
+  -> Maybe PlaylistNav
   -> String
   -> Maybe Int
   -> Maybe PdfDoc
@@ -603,7 +640,7 @@ viewControls :
   -> Maybe SheetSource
   -> List File
   -> Html Msg
-viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc metronomeBpm sources selectedSource audioFiles =
+viewControls sharedModel readDirection model playlistNav readOnlyId numOfPages playableDoc metronomeBpm sources selectedSource audioFiles =
   let
     theme =
       Theme.fromDarkMode (Shared.Model.isDark sharedModel)
@@ -674,6 +711,29 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
           ]
           [ text "←" ]
       ]
+
+    -- Step through the playlist the song was opened from
+    playlistButtons =
+      case playlistNav of
+        Just { playlist, previous, next } ->
+          let
+            songButton label description songId =
+              button
+                [ css [ btnCss, markSelectedFor True False ]
+                , title (description ++ " of playlist “" ++ playlist.name ++ "”")
+                , case songId of
+                  Just rowid ->
+                    onClick (GoToSong rowid)
+                  Nothing ->
+                    disabled True
+                ]
+                [ text label ]
+          in
+          [ songButton "⏮️" "Previous song" previous
+          , songButton "⏭️" "Next song" next
+          ]
+        Nothing ->
+          []
 
     formattingButtons =
       [ button
@@ -1003,6 +1063,7 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
 
     groups =
       [ backButton
+      , playlistButtons
       , sourceButtons
       , lilyPondButtons
       , formattingButtons -- , alignmentButtons
@@ -1049,8 +1110,15 @@ viewControls sharedModel readDirection model readOnlyId numOfPages playableDoc m
     )
 
 
-viewSong : Shared.Model -> ReadDirection -> Model -> String -> Song -> Html Msg
-viewSong sharedModel readDirection model readOnlyId song =
+viewSong :
+  Shared.Model
+  -> ReadDirection
+  -> Model
+  -> Maybe PlaylistNav
+  -> String
+  -> Song
+  -> Html Msg
+viewSong sharedModel readDirection model playlistNav readOnlyId song =
   let
     sources : List SheetSource
     sources =
@@ -1114,6 +1182,7 @@ viewSong sharedModel readDirection model readOnlyId song =
         sharedModel
         readDirection
         model
+        playlistNav
         readOnlyId
         numOfPages
         playableDoc
@@ -1228,12 +1297,19 @@ viewSong sharedModel readDirection model readOnlyId song =
         (pdfDoc "ly" model.transposition "LilyPond file" file)
         "Engraving LilyPond file …"
     Nothing ->
-      divCenter [ text "No files" ]
+      -- With controls, to be able to get to the next song of the playlist
+      arrangePages Nothing Nothing [ divCenter [ text "No files" ] ]
 
 
-viewPages : Props -> Shared.Model -> Model -> Song -> Html Msg
-viewPages settings sharedModel model song =
+viewPages : Props -> Shared.Model -> Route () -> Model -> Song -> Html Msg
+viewPages settings sharedModel route model song =
   let
+    playlistNav =
+      PlaylistNav.playlistNav
+        sharedModel.playlistsResult
+        route.query
+        settings.songId
+
     readOnlyId =
       sharedModel.readonlyId
         |> Maybe.withDefault ""
@@ -1261,18 +1337,26 @@ viewPages settings sharedModel model song =
               []
         )
     )
-    [ viewSong sharedModel settings.readDirection model readOnlyId song ]
+    [ viewSong
+        sharedModel
+        settings.readDirection
+        model
+        playlistNav
+        readOnlyId
+        song
+    ]
 
 
 view :
   Props
   -> Shared.Model
+  -> Route ()
   -> { toContentMsg : Msg -> mainMsg
   , content : View mainMsg
   , model : Model
   }
   -> View mainMsg
-view settings sharedModel { toContentMsg, model } =
+view settings sharedModel route { toContentMsg, model } =
   case settings.songsResult of
     Ok gqlRes ->
       case gqlRes.data of
@@ -1281,7 +1365,7 @@ view settings sharedModel { toContentMsg, model } =
             song :: _ ->
               { title = song.name ++ " | Play View"
               , body = [ toUnstyled <|
-                    (viewPages settings sharedModel model song
+                    (viewPages settings sharedModel route model song
                       |> Html.Styled.map toContentMsg
                     )
                 ]

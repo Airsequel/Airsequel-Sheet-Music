@@ -201,6 +201,7 @@ viewSongsSection theme model playlist =
               Just songsData ->
                 SongsTable.viewTable
                   theme
+                  playlist.rowid
                   (orderedSongs playlist songsData.root)
               Nothing ->
                 case gqlRes.errors of

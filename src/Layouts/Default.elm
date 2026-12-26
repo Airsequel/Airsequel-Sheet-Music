@@ -13,6 +13,7 @@ import Html.Styled.Attributes exposing (..)
 import Html.Styled.Events exposing (onClick)
 import Layout exposing (Layout)
 import Nav
+import PlaylistNav
 import Route exposing (Route)
 import Route.Path
 import Shared
@@ -43,6 +44,15 @@ activeTab route =
   case route.path of
     Route.Path.Playlists ->
       Nav.PlaylistsTab
+    Route.Path.Playlists_PlaylistId_ _ ->
+      Nav.PlaylistsTab
+    Route.Path.Songs_SongId_ _ ->
+      -- Songs opened from a playlist carry its rowid in the URL
+      case PlaylistNav.fromQuery route.query of
+        Just _ ->
+          Nav.PlaylistsTab
+        Nothing ->
+          Nav.SongsTab
     _ ->
       Nav.SongsTab
 
